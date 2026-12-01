@@ -24,13 +24,18 @@
   .place { color: var(--dim); font: 15px/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
   .chip { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 14px; font-weight: 600;
           border: 1px solid var(--line); color: var(--dim); margin-left: 8px; vertical-align: middle; }
-  .why { font-size: 22px; line-height: 1.4; margin: 18px 0 4px; text-wrap: pretty; }
-  .doing { color: var(--dim); margin: 0; }
+  .gtd .row { display: grid; grid-template-columns: 190px 1fr; gap: 6px 20px; padding: 16px 0; border-top: 1px solid var(--line); }
+  .gtd .row h2 { margin: 6px 0 0; }
+  .gtd p { margin: 0; text-wrap: pretty; }
+  .gtd .big { font-size: 22px; line-height: 1.4; }
+  .next { font-size: 22px; line-height: 1.4; }
+  .next.ask { background: var(--ask-bg); border: 1px solid var(--ask); border-radius: 14px; padding: 14px 18px; }
+  .next .who { display: block; color: var(--dim); font-size: 15px; margin-top: 4px; }
+  .none { color: var(--dim); }
+  @media (max-width: 620px) { .gtd .row { grid-template-columns: 1fr; } }
   a { color: var(--accent); }
   section { margin-top: 28px; }
   h2 { font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
-  .now { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; font-size: 22px; line-height: 1.4; }
-  .now.ask { background: var(--ask-bg); border-color: var(--ask); }
   .tag { display: inline-block; background: var(--ask); color: #fff; border-radius: 999px; padding: 1px 12px;
          font-size: 14px; font-weight: 700; margin-bottom: 8px; }
   .switch { display: flex; align-items: center; gap: 14px; background: var(--card); border: 1px solid var(--line);
@@ -60,14 +65,23 @@
   <header>
     <h1><span id="name">Summary</span><span class="chip" id="status" hidden></span></h1>
     <div class="place" id="place"></div>
-    <p class="why" id="why" hidden></p>
-    <p class="doing" id="doing" hidden></p>
     <p id="ref" hidden></p>
   </header>
 
-  <section id="now-section" hidden>
-    <h2 id="now-title">Where it stands</h2>
-    <div class="now" id="now"></div>
+  <!-- Getting Things Done: why, where it is, and the very next action. -->
+  <section class="gtd">
+    <div class="row" id="goal-row" hidden>
+      <h2>Goal</h2>
+      <p class="big" id="goal"></p>
+    </div>
+    <div class="row" id="progress-row" hidden>
+      <h2 id="progress-title">In progress</h2>
+      <p id="progress"></p>
+    </div>
+    <div class="row" id="next-row">
+      <h2>Next action</h2>
+      <div class="next" id="next"></div>
+    </div>
   </section>
 
   <section>
@@ -132,8 +146,6 @@
       show('name', context.name ?? tab.name);
       show('status', context.status);
       show('place', [context.cwd, context.branch].filter(Boolean).join('  ·  '));
-      show('why', context.why);
-      show('doing', context.doing);
       const ref = $('ref');
       ref.hidden = !context.ref;
       if (context.ref) {
@@ -144,22 +156,43 @@
       watched = tab.watched;
       drawSwitch();
 
-      const latest = posts[0];
-      $('now-section').hidden = !latest;
-      if (latest) {
-        const now = $('now');
-        now.className = latest.asks ? 'now ask' : 'now';
-        $('now-title').textContent = latest.asks ? 'Waiting on you' : `Where it stands · ${age(latest.at)}`;
-        now.replaceChildren();
-        if (latest.asks) { const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Needs you'; now.append(tag); }
-        const text = document.createElement('div'); text.textContent = latest.text; now.append(text);
+      const theirs = posts.filter((post) => !post.mine);
+      const ask = posts[0]?.asks ? posts[0] : undefined;
+      const state = theirs.find((post) => !post.asks);
+
+      $('goal-row').hidden = !context.why;
+      if (context.why) $('goal').textContent = context.why;
+
+      // What the tab last reported beats the stack's hand-written line, which goes stale.
+      const progress = state?.text ?? context.doing;
+      $('progress-row').hidden = !progress;
+      if (progress) {
+        $('progress').textContent = progress;
+        $('progress-title').textContent = state ? `In progress · ${age(state.at)}` : 'In progress';
       }
-      $('history-section').hidden = posts.length < 2;
-      $('history').replaceChildren(...posts.slice(1).map((post) => {
+
+      // A question to you is the next action, and it is yours. Else what the tab said comes
+      // next; else what the stack entry planned.
+      const next = $('next');
+      next.replaceChildren();
+      next.className = ask ? 'next ask' : 'next';
+      const line = (text, who) => {
+        const body = document.createElement('div'); body.textContent = text; next.append(body);
+        if (who) { const by = document.createElement('span'); by.className = 'who'; by.textContent = who; next.append(by); }
+      };
+      if (ask) {
+        const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Needs you'; next.append(tag);
+        line(ask.text, ask.next);
+      } else if (theirs[0]?.next) line(theirs[0].next, `from the tab · ${age(theirs[0].at)}`);
+      else if (context.next) line(context.next, 'from the stack entry');
+      else { line('None recorded.'); next.classList.add('none'); }
+
+      $('history-section').hidden = posts.length === 0;
+      $('history').replaceChildren(...posts.map((post) => {
         const item = document.createElement('li');
         if (post.mine) item.className = 'mine';
         const time = document.createElement('time'); time.textContent = age(post.at);
-        const text = document.createElement('p'); text.textContent = post.text;
+        const text = document.createElement('p'); text.textContent = post.asks ? `Asked: ${post.text}` : post.text;
         if (post.reaction) { const r = document.createElement('span'); r.className = 'react'; r.textContent = post.reaction; text.append(r); }
         item.append(time, text);
         return item;

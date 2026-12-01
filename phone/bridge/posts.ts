@@ -1,4 +1,4 @@
-export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean; reaction?: string; asks?: true };
+export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean; reaction?: string; asks?: true; next?: string };
 
 /** The feed: summaries and the messages sent from the phone, oldest dropped past `cap`. */
 export class Posts {

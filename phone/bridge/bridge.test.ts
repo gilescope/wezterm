@@ -148,6 +148,20 @@ describe('summarise', () => {
     expect(parseVerdict('Asked the SEC for filings.')).toEqual({ text: 'Asked the SEC for filings.' });
   });
 
+  test('a NEXT: line is the next action, kept apart from the post', () => {
+    expect(parseVerdict('Tests pass and the branch is pushed.\nNEXT: Claude watches CI and fixes anything red.')).toEqual({
+      text: 'Tests pass and the branch is pushed.',
+      next: 'Claude watches CI and fixes anything red.',
+    });
+    expect(parseVerdict('ASK: Merge now or wait?\nnext:  You: say merge or wait. ')).toEqual({
+      text: 'Merge now or wait?', asks: true, next: 'You: say merge or wait.',
+    });
+    expect(parseVerdict('Built.\nNEXT:')).toEqual({ text: 'Built.' });
+    expect(parseVerdict('NEXT: only a next action')).toBeUndefined();
+    expect(parseVerdict(`Done.\nNEXT: ${'y'.repeat(300)}`)?.next?.length).toBe(160);
+    expect(SYSTEM).toContain('NEXT:');
+  });
+
   test('the instructions tell the model how to flag a waiting tab', () => {
     expect(SYSTEM).toContain('ASK:');
   });
@@ -315,8 +329,8 @@ describe('watcher', () => {
       watched: (pane) => on.has(pane),
       tabs: () => [tab, other],
       read: async (pane) => (reads.push(pane), screen.get(pane)!),
-      summarise: async (to, news, soFar) => (asked.push(soFar ? [to.pane, news, 'so far'] : [to.pane, news]), news === 'dull' ? undefined : { text: `summary of ${news}`, asks: news.includes('?') || undefined }),
-      post: (_tab, text, asks) => void posted.push(asks ? `ASK ${text}` : text),
+      summarise: async (to, news, soFar) => (asked.push(soFar ? [to.pane, news, 'so far'] : [to.pane, news]), news === 'dull' ? undefined : { text: `summary of ${news}`, asks: news.includes('?') || undefined, ...(news.includes('then') && { next: 'the next step' }) }),
+      post: (_tab, { text, asks, next }) => void posted.push((asks ? `ASK ${text}` : text) + (next ? ` -> ${next}` : '')),
       minNews: 3,
       problem: (_tab, error) => { throw error; },
     });
@@ -369,6 +383,15 @@ describe('watcher', () => {
     expect(posted).toEqual(['summary of start', 'ASK summary of which one?']);
   });
 
+  test('a next action travels with its post', async () => {
+    const { on, screen, posted, look } = setup();
+    on.add(3);
+    await look();
+    screen.set(3, 'start\nbuild then test');
+    await look();
+    expect(posted[1]).toBe('summary of build then test -> the next step');
+  });
+
   test('an empty tab has no session to summarise', async () => {
     const { on, screen, asked, look } = setup();
     screen.set(3, ' \n\n');
@@ -405,6 +428,7 @@ describe('stack context', () => {
     '- Doing: bridge on the Mac',
     '- Branch: `giles-phone-app`',
     '- Ref: https://github.com/acme/widget/pull/18',
+    '- Next: hand over the merge command',
     '- Started 2026-12-01 08:54 · touched 2026-12-01 14:28 · session 86bbed7a',
     '- Log:',
     '  - 09:02 review: built',
@@ -423,7 +447,7 @@ describe('stack context', () => {
   test('entries carry status, checkout, why, doing, branch and ref', () => {
     expect(parseStack(stack)).toEqual([
       { name: 'phone-app', status: 'review', path: '~/git/acme/widget', why: 'is a phone companion for the terminal',
-        doing: 'bridge on the Mac', branch: 'giles-phone-app', ref: 'https://github.com/acme/widget/pull/18' },
+        doing: 'bridge on the Mac', branch: 'giles-phone-app', ref: 'https://github.com/acme/widget/pull/18', next: 'hand over the merge command' },
       { name: 'older', status: 'running', path: '~/git/acme/widget', why: 'unblocks something else', branch: 'giles-older' },
       { name: 'elsewhere', status: 'idle', path: '~/git/acme/gadget2', why: 'part of the gadget effort', branch: 'main' },
     ]);
@@ -444,6 +468,7 @@ describe('stack context', () => {
       cwd: '~/git/acme/widget/docs', branch: 'giles-older', name: 'older', status: 'running', why: 'unblocks something else',
     });
     expect((await contextOf(tab, io('giles-phone-app'))).ref).toBe('https://github.com/acme/widget/pull/18');
+    expect((await contextOf(tab, io('giles-phone-app'))).next).toBe('hand over the merge command');
   });
 
   test('no entry for this branch: directory and branch alone, never another branch\'s purpose', async () => {

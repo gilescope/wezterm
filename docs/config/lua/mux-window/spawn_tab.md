@@ -78,3 +78,14 @@ instead of its last. Defaults to `false`.
 ```lua
 window:spawn_tab { parent_tab_id = root:tab_id(), first_child = true }
 ```
+
+### background
+
+{{since('nightly')}}
+
+When `true`, the tab that has the focus keeps it: the new tab is not shown,
+and the tab history is left as it was. Defaults to `false`.
+
+```lua
+window:spawn_tab { background = true }
+```

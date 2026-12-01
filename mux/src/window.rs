@@ -31,6 +31,16 @@ pub struct Window {
     initial_position: Option<GuiPosition>,
 }
 
+/// See [`Window::focus_state`].
+pub struct FocusState {
+    active: Option<TabId>,
+    last_active: Option<TabId>,
+    history: Vec<TabId>,
+    history_pos: usize,
+    active_since: Instant,
+    left_at: Option<Instant>,
+}
+
 impl Window {
     /// Create a new Window.
     pub fn new(workspace: Option<String>, initial_position: Option<GuiPosition>) -> Self {
@@ -490,6 +500,48 @@ impl Window {
         Some(idx)
     }
 
+    /// Which tab has the focus and how it got there, to hand back to
+    /// [`Self::restore_focus`] after spawning a tab in the background.
+    pub fn focus_state(&self) -> FocusState {
+        let active = self.get_active_tab().map(|tab| tab.tab_id());
+        FocusState {
+            active,
+            last_active: self.last_active_tab_id,
+            history: self.tab_history.clone(),
+            history_pos: self.history_pos,
+            active_since: self.active_since,
+            left_at: active.and_then(|id| self.left_at.get(&id).copied()),
+        }
+    }
+
+    /// Undo the change of focus that spawning a tab makes: the tab that
+    /// had it has it again, and the history, the last-active tab and the
+    /// time-away clocks read as if the new tab had never been shown.
+    /// Nothing happens when that tab has since closed.
+    pub fn restore_focus(&mut self, state: FocusState) {
+        let Some(idx) = state.active.and_then(|id| self.get_tab_idx_for_id(id)) else {
+            return;
+        };
+        let shown = self.get_active_tab().map(|tab| tab.tab_id());
+        self.set_active_tab_idx_without_saving(idx);
+        if let Some(pane) = self.get_active_tab().and_then(|tab| tab.get_active_pane()) {
+            pane.focus_changed(true);
+        }
+        if let Some(shown) = shown.filter(|id| Some(*id) != state.active) {
+            self.left_at.remove(&shown);
+        }
+        if let Some(id) = state.active {
+            match state.left_at {
+                Some(at) => self.left_at.insert(id, at),
+                None => self.left_at.remove(&id),
+            };
+        }
+        self.last_active_tab_id = state.last_active;
+        self.tab_history = state.history;
+        self.history_pos = state.history_pos;
+        self.active_since = state.active_since;
+    }
+
     /// Make given index the active tab without remembering current tab as the "last active" tab.
     pub fn set_active_tab_idx_without_saving(&mut self, idx: usize) {
         assert!(idx < self.tabs.len());
@@ -790,6 +842,34 @@ mod history_test {
             w.push_tab(&Arc::new(Tab::new(&TerminalSize::default())));
         }
         w
+    }
+
+    /// A tab spawned in the background takes the focus as it is made;
+    /// putting the focus back leaves no trace of that in the history, the
+    /// last-active tab or the time-away clock.
+    #[test]
+    fn restoring_focus_after_a_background_spawn_leaves_no_trace() {
+        let mut w = window_with(3);
+        w.remember_and_set_active_tab_idx(1);
+        w.remember_and_set_active_tab_idx(2);
+        let ids: Vec<TabId> = w.iter_tabs().map(|t| t.tab_id()).collect();
+        let (history, last) = (w.tab_history(), w.get_last_active_tab_idx());
+        assert_eq!(w.time_away(ids[2]), None);
+
+        let before = w.focus_state();
+        let spawned = Arc::new(Tab::new(&TerminalSize::default()));
+        w.push_tab(&spawned);
+        w.remember_and_set_active_tab_idx(3); // as spawning does
+        w.restore_focus(before);
+
+        assert_eq!(w.get_active_tab_idx(), 2);
+        assert_eq!(w.tab_history(), history);
+        assert_eq!(w.get_last_active_tab_idx(), last);
+        assert_eq!(w.time_away(ids[2]), None);
+        // The spawned tab was never looked at, so it was never left.
+        assert_eq!(w.time_away(spawned.tab_id()), None);
+        // Back still goes where it went before.
+        assert_eq!(w.history_step(-1), Some(1));
     }
 
     /// A restart rebuilds the window with fresh tab ids; the saved walk is

@@ -1,0 +1,72 @@
+import Foundation
+import Observation
+
+/// Everything the screens show: the pairing, the tabs, the posts, and the last problem.
+@MainActor @Observable
+final class Feed {
+    private(set) var pairing: Pairing?
+    private(set) var tabs: [TabInfo] = []
+    private(set) var posts: [Post] = []
+    private(set) var problem: String?
+    private var client: Client?
+
+    init(pairing: Pairing? = Keychain.load()) {
+        if let pairing { use(pairing) }
+    }
+
+    private func use(_ pairing: Pairing) {
+        self.pairing = pairing
+        client = Client(pairing: pairing)
+    }
+
+    func pair(_ pairing: Pairing) {
+        Keychain.save(pairing)
+        use(pairing)
+        Task { await refresh() }
+    }
+
+    func unpair() {
+        Keychain.save(nil)
+        pairing = nil
+        client = nil
+        tabs = []
+        posts = []
+        problem = nil
+    }
+
+    func refresh() async {
+        guard let client else { return }
+        do {
+            async let tabs = client.tabs()
+            async let fresh = client.posts(after: posts.first?.id ?? 0)
+            self.tabs = try await tabs
+            posts = Post.merge(posts, with: try await fresh)
+            problem = nil
+        } catch is CancellationError {
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Can't reach the Mac. Same wifi? Is the bridge running?"
+        }
+    }
+
+    /// Refreshes for as long as the calling view is on screen.
+    func keepFresh() async {
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
+    func posts(in pane: Int) -> [Post] { posts.filter { $0.pane == pane } }
+
+    func send(_ text: String, to pane: Int) async -> Bool {
+        guard let client else { return false }
+        do {
+            posts = Post.merge(posts, with: [try await client.send(text, to: pane)])
+            problem = nil
+            return true
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Not sent: can't reach the Mac."
+            return false
+        }
+    }
+}

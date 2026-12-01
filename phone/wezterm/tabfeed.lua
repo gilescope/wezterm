@@ -22,14 +22,17 @@ local CHECK_SECS = 60
 -- Starts the bridge unless one is running. The bridge is single-instance (a second one
 -- exits at once), so asking is the check; it stops by itself when this wezterm has gone.
 -- Call from update-status: it asks at most once a minute, so a crashed or updated bridge
--- comes back without anyone restarting it.
+-- comes back without anyone restarting it. (That event only fires while the window has
+-- something to draw: a wholly idle window brings the bridge back on its next activity.)
 function M.ensure_bridge()
   if not M.main or not M.bun then return end
   local now = os.time()
   if now - (G.tabfeed_checked or 0) < CHECK_SECS then return end
   G.tabfeed_checked = now
   local cmd = { '/usr/bin/env', 'TABFEED_STATE=' .. M.state, 'TABFEED_LOCAL_PORT=' .. tostring(M.local_port),
-    'TABFEED_WEZTERM=' .. wezterm.executable_dir .. '/wezterm' }
+    'TABFEED_WEZTERM=' .. wezterm.executable_dir .. '/wezterm',
+    -- git and gh for the banner: a GUI app's PATH is short, and gh usually lives beside bun.
+    'PATH=' .. (M.bun:match '^(.*)/[^/]+$' or '/usr/bin') .. ':' .. (os.getenv 'PATH' or '/usr/bin:/bin') }
   for k, v in pairs(M.env) do cmd[#cmd + 1] = k .. '=' .. v end
   -- The log is private: it can name tabs and repos.
   local script = 'umask 077; mkdir -p "$1"; exec "$2" "$3" serve --parent-pid "$4" >> "$1/bridge.log" 2>&1'

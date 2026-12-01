@@ -92,17 +92,29 @@ async function pair() {
   console.log(`\nNo camera? Paste this into the app instead:\n${link}`);
 }
 
-/** What a tab is for, from its checkout's entry in a stack file. Looked up at most twice a minute. */
+/** What a tab is for, from its checkout's entry in a stack file. Looked up at most once a minute: it asks GitHub about the pull request. */
 const contexts = new Map<number, { at: number; cwd: string; context: Context }>();
 async function context(tab: Tab): Promise<Context> {
   const cached = contexts.get(tab.pane);
-  if (cached && cached.cwd === tab.cwd && Date.now() - cached.at < 30_000) return cached.context;
+  if (cached && cached.cwd === tab.cwd && Date.now() - cached.at < 60_000) return cached.context;
   const git = (...args: string[]) => run(['git', '-C', tab.cwd, ...args]).then((out) => out.trim() || undefined, () => undefined);
   const root = join(homedir(), 'git');
   const found = await contextOf(tab, {
     home: homedir(),
     toplevel: () => git('rev-parse', '--show-toplevel'),
     branch: () => git('branch', '--show-current'),
+    pr: async (url) => {
+      try {
+        const pr = JSON.parse(await run(['gh', 'pr', 'view', url, '--json', 'state,isDraft,reviewDecision,statusCheckRollup']));
+        const checks: { status?: string; conclusion?: string; state?: string }[] = pr.statusCheckRollup ?? [];
+        const bad = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+        const failing = checks.filter((c) => bad.includes(c.conclusion ?? c.state ?? '')).length;
+        const pending = checks.filter((c) => (c.status ? c.status !== 'COMPLETED' : c.state === 'PENDING' || c.state === 'EXPECTED')).length;
+        return { state: pr.state, draft: Boolean(pr.isDraft), review: pr.reviewDecision ?? '', failing, pending };
+      } catch {
+        return undefined; // no gh, no network, no access: say nothing rather than guess
+      }
+    },
     stacks: async () =>
       (existsSync(root) ? readdirSync(root) : []).map((org) => join(root, org, 'stack.md')).filter((file) => existsSync(file))
         .map((file) => readFileSync(file, 'utf8')),

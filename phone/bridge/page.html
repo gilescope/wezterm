@@ -184,7 +184,7 @@
         const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Needs you'; next.append(tag);
         line(ask.text, ask.next);
       } else if (theirs[0]?.next) line(theirs[0].next, `from the tab · ${age(theirs[0].at)}`);
-      else if (context.next) line(context.next, 'from the stack entry');
+      else if (context.next) line(context.next, `from the ${context.nextFrom ?? 'stack entry'}`);
       else { line('None recorded.'); next.classList.add('none'); }
 
       $('history-section').hidden = posts.length === 0;

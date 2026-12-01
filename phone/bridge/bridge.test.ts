@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { tokenMatches } from './auth';
-import { contextOf, parseStack } from './context';
+import { contextOf, nextFromPr, parseStack } from './context';
 import { type LocalDeps, type LocalRequest, handleLocal, pageUrl, parentPid } from './local';
 import { newText } from './delta';
 import { pairingLink } from './pairing';
@@ -455,11 +455,25 @@ describe('stack context', () => {
     expect(parseStack('### broken\n- no status line\n')).toEqual([]);
   });
 
+  test('a pull request names its own next action', () => {
+    const pr = { state: 'OPEN', draft: false, review: '', failing: 0, pending: 0 };
+    expect(nextFromPr({ ...pr, state: 'MERGED' })).toMatch(/^Merged/);
+    expect(nextFromPr({ ...pr, state: 'CLOSED' })).toMatch(/^Closed/);
+    expect(nextFromPr({ ...pr, failing: 2, pending: 1 })).toBe('Fix CI: 2 checks are red.');
+    expect(nextFromPr({ ...pr, failing: 1 })).toBe('Fix CI: 1 check is red.');
+    expect(nextFromPr({ ...pr, pending: 3 })).toBe('Wait for CI: 3 checks still running.');
+    expect(nextFromPr({ ...pr, review: 'CHANGES_REQUESTED' })).toBe('Address the review: changes were requested.');
+    expect(nextFromPr({ ...pr, draft: true })).toBe('Yours: CI is green. Read the diff, then mark it ready or merge it.');
+    expect(nextFromPr({ ...pr, review: 'APPROVED' })).toBe('Yours: approved and green. Merge it.');
+    expect(nextFromPr(pr)).toBe('Yours: CI is green. Review it, or merge it.');
+  });
+
   const io = (branch: string | undefined, top = '/Users/me/git/acme/widget') => ({
     home: '/Users/me',
     toplevel: async () => top,
     branch: async () => branch,
     stacks: async () => [stack],
+    pr: async () => undefined,
   });
   const tab = { pane: 3, name: 'docs', cwd: '/Users/me/git/acme/widget/docs', claude: true };
 
@@ -469,6 +483,18 @@ describe('stack context', () => {
     });
     expect((await contextOf(tab, io('giles-phone-app'))).ref).toBe('https://github.com/acme/widget/pull/18');
     expect((await contextOf(tab, io('giles-phone-app'))).next).toBe('hand over the merge command');
+  });
+
+  test('with no next action written down, the pull request supplies one', async () => {
+    const green = async () => ({ state: 'OPEN', draft: true, review: '', failing: 0, pending: 0 });
+    // The entry for giles-phone-app has its own Next: that wins.
+    expect((await contextOf(tab, { ...io('giles-phone-app'), pr: green })).next).toBe('hand over the merge command');
+    const bare = stack.replace("- Next: hand over the merge command\n", '');
+    const found = await contextOf(tab, { ...io('giles-phone-app'), stacks: async () => [bare], pr: green });
+    expect(found.next).toBe('Yours: CI is green. Read the diff, then mark it ready or merge it.');
+    expect(found.nextFrom).toBe('pull request');
+    // gh unreachable: no next action, never a guess.
+    expect((await contextOf(tab, { ...io('giles-phone-app'), stacks: async () => [bare] })).next).toBeUndefined();
   });
 
   test('no entry for this branch: directory and branch alone, never another branch\'s purpose', async () => {

@@ -4,7 +4,24 @@ import type { Tab } from './tabs';
 export type StackEntry = { name: string; status: string; path: string; why?: string; doing?: string; branch?: string; ref?: string; next?: string };
 
 /** What a tab is for, at a glance. Only `cwd` is certain; the rest is there when known. */
-export type Context = { cwd: string; branch?: string; name?: string; status?: string; why?: string; doing?: string; ref?: string; next?: string };
+export type Context = { cwd: string; branch?: string; name?: string; status?: string; why?: string; doing?: string; ref?: string; next?: string; nextFrom?: string };
+
+/** A pull request, boiled down to what decides the next action. */
+export type PrState = { state: string; draft: boolean; review: string; failing: number; pending: number };
+
+/** The next action a pull request implies, in the order things block: red CI before
+ *  review, review before merge. "Yours:" marks one only the owner can take. */
+export function nextFromPr(pr: PrState): string {
+  const checks = (n: number) => (n === 1 ? '1 check' : `${n} checks`);
+  if (pr.state === 'MERGED') return 'Merged: end the stack entry and delete the branch.';
+  if (pr.state === 'CLOSED') return 'Closed without merging: reopen it or end the stack entry.';
+  if (pr.failing) return `Fix CI: ${checks(pr.failing)} ${pr.failing === 1 ? 'is' : 'are'} red.`;
+  if (pr.pending) return `Wait for CI: ${checks(pr.pending)} still running.`;
+  if (pr.review === 'CHANGES_REQUESTED') return 'Address the review: changes were requested.';
+  if (pr.draft) return 'Yours: CI is green. Read the diff, then mark it ready or merge it.';
+  if (pr.review === 'APPROVED') return 'Yours: approved and green. Merge it.';
+  return 'Yours: CI is green. Review it, or merge it.';
+}
 
 export type ContextIo = {
   home: string;
@@ -13,6 +30,8 @@ export type ContextIo = {
   branch: (cwd: string) => Promise<string | undefined>;
   /** The text of every stack file. */
   stacks: () => Promise<string[]>;
+  /** The state of the pull request at this address; undefined when it cannot be had. */
+  pr: (url: string) => Promise<PrState | undefined>;
 };
 
 export function parseStack(text: string): StackEntry[] {
@@ -51,5 +70,9 @@ export async function contextOf(tab: Tab, io: ContextIo): Promise<Context> {
   const entry = (await io.stacks()).flatMap(parseStack).find((e) => e.path === short(top) && e.branch === branch);
   if (!entry) return context;
   const { name, status, why, doing, ref, next } = entry;
-  return { ...context, name, status, ...(why && { why }), ...(doing && { doing }), ...(ref && { ref }), ...(next && { next }) };
+  const found: Context = { ...context, name, status, ...(why && { why }), ...(doing && { doing }), ...(ref && { ref }) };
+  // A next action someone wrote down wins; else an open pull request implies one.
+  if (next) return { ...found, next, nextFrom: 'stack entry' };
+  const pr = ref && /\/pull\/\d+/.test(ref) ? await io.pr(ref) : undefined;
+  return pr ? { ...found, next: nextFromPr(pr), nextFrom: 'pull request' } : found;
 }

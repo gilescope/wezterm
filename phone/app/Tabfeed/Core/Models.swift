@@ -9,6 +9,10 @@ struct Post: Codable, Identifiable, Equatable {
     var at: Double
     /// Set on messages sent from the phone.
     var mine: Bool?
+    /// What the owner answered this post with; it was typed into the tab for Claude.
+    var reaction: String?
+
+    static let reactions = ["👍", "👎", "❤️"]
 
     var isMine: Bool { mine ?? false }
     var date: Date { Date(timeIntervalSince1970: at / 1000) }

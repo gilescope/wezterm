@@ -19,6 +19,9 @@ const MAX_MESSAGE = 4000;
 // Tab and newline are a person's typing; any other control character could drive the terminal.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 
+// A reaction is typed into the tab for Claude to read, so the set is closed.
+const REACTIONS = ['👍', '👎', '❤️'];
+
 const fail = (status: number, error: string): Reply => ({ status, body: { error } });
 const number = (text: string | undefined) => (text !== undefined && /^\d+$/.test(text) ? Number(text) : undefined);
 
@@ -52,6 +55,26 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
     await deps.send(tab.pane, text);
     const post = deps.posts.add({ pane: tab.pane, tab: tab.name, text, at: deps.now(), mine: true });
     return { status: 200, body: { post } };
+  }
+
+  const react = /^\/v1\/posts\/(\d+)\/react$/.exec(path);
+  if (method === 'POST' && react) {
+    let emoji: unknown;
+    try {
+      emoji = JSON.parse(request.body ?? '').emoji;
+    } catch {
+      return fail(400, 'body must be JSON: {"emoji": "👍"}');
+    }
+    if (typeof emoji !== 'string' || !REACTIONS.includes(emoji)) return fail(400, `emoji must be one of ${REACTIONS.join(' ')}`);
+    const post = deps.posts.get(Number(react[1]));
+    if (!post) return fail(404, 'no such post');
+    if (post.mine) return fail(400, 'that post is your own message');
+    const tab = deps.tabs().find((candidate) => candidate.pane === post.pane);
+    if (!tab) return fail(404, 'the tab of that post has gone');
+    // In a shell the emoji and Enter would run as a command.
+    if (!tab.claude) return fail(409, 'Claude is not running in that tab');
+    await deps.send(tab.pane, emoji);
+    return { status: 200, body: { post: deps.posts.react(post.id, emoji) } };
   }
 
   const watch = /^\/v1\/tabs\/(\d+)\/watch$/.exec(path);

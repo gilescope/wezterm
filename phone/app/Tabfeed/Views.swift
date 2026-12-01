@@ -19,6 +19,39 @@ struct Badge: View {
     }
 }
 
+/// Thumbs up, thumbs down, heart: tapping one types it into the post's tab for Claude.
+struct ReactionBar: View {
+    @Environment(Feed.self) private var feed
+    let post: Post
+    @State private var sending = false
+
+    var body: some View {
+        if feed.canReact(to: post) {
+            HStack(spacing: 10) {
+                ForEach(Post.reactions, id: \.self) { emoji in
+                    Button {
+                        sending = true
+                        Task {
+                            await feed.react(emoji, to: post)
+                            sending = false
+                        }
+                    } label: {
+                        Text(emoji).font(.title3)
+                            .frame(minWidth: 44, minHeight: 36)
+                            .background(post.reaction == emoji ? AnyShapeStyle(.tint.opacity(0.3)) : AnyShapeStyle(.quaternary.opacity(0.5)),
+                                        in: Capsule())
+                            .opacity(post.reaction == nil || post.reaction == emoji ? 1 : 0.45)
+                    }
+                    .accessibilityLabel(["👍": "Thumbs up", "👎": "Thumbs down", "❤️": "Heart"][emoji] ?? emoji)
+                }
+            }
+            // Borderless: inside a list row each button takes its own tap, not the row's.
+            .buttonStyle(.borderless)
+            .disabled(sending)
+        }
+    }
+}
+
 struct PostRow: View {
     let post: Post
 
@@ -33,6 +66,7 @@ struct PostRow: View {
                     Text(Post.age(of: post.date)).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text(post.text).font(.title3)
+                ReactionBar(post: post).padding(.top, 4)
             }
         }
         .padding(.vertical, 6)
@@ -192,6 +226,7 @@ struct Bubble: View {
                 .padding(.vertical, 10)
                 .foregroundStyle(post.isMine ? .white : .primary)
                 .background(post.isMine ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: RoundedRectangle(cornerRadius: 18))
+            ReactionBar(post: post)
             Text(Post.age(of: post.date)).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: post.isMine ? .trailing : .leading)

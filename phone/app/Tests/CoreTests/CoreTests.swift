@@ -60,9 +60,11 @@ final class ModelTests: XCTestCase {
 
         let posts = try JSONDecoder().decode(PostList.self, from: Data("""
         {"posts":[{"id":2,"pane":3,"tab":"gadget","text":"hi","at":1000,"mine":true},
-                  {"id":1,"pane":3,"tab":"gadget","text":"built","at":0}]}
+                  {"id":1,"pane":3,"tab":"gadget","text":"built","at":0,"reaction":"👍"}]}
         """.utf8))
         XCTAssertEqual(posts.posts.map(\.isMine), [true, false])
+        XCTAssertEqual(posts.posts.map(\.reaction), [nil, "👍"])
+        XCTAssertEqual(Post.reactions, ["👍", "👎", "❤️"])
         XCTAssertEqual(posts.posts[0].date, Date(timeIntervalSince1970: 1))
     }
 

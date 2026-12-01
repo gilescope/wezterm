@@ -1,4 +1,4 @@
-export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean };
+export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean; reaction?: string };
 
 /** The feed: summaries and the messages sent from the phone, oldest dropped past `cap`. */
 export class Posts {
@@ -28,6 +28,17 @@ export class Posts {
     this.posts.push(saved);
     if (this.posts.length > this.cap) this.posts.splice(0, this.posts.length - this.cap);
     return saved;
+  }
+
+  /** Sets the owner's reaction on a post; undefined when there is no such post. */
+  react(id: number, emoji: string): Post | undefined {
+    const post = this.posts.find((p) => p.id === id);
+    if (post) post.reaction = emoji;
+    return post;
+  }
+
+  get(id: number): Post | undefined {
+    return this.posts.find((p) => p.id === id);
   }
 
   /** Newest first. */

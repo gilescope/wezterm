@@ -80,4 +80,19 @@ final class Feed {
             problem = (error as? BridgeError)?.errorDescription ?? "Not changed: can't reach the Mac."
         }
     }
+
+    /// Whether a reaction to this post can be delivered: Claude must be running in its tab.
+    func canReact(to post: Post) -> Bool {
+        !post.isMine && tabs.contains { $0.pane == post.pane && $0.claude }
+    }
+
+    func react(_ emoji: String, to post: Post) async {
+        guard let client else { return }
+        do {
+            posts = Post.merge(posts, with: [try await client.react(emoji, to: post.id)])
+            problem = nil
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Not sent: can't reach the Mac."
+        }
+    }
 }

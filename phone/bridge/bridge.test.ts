@@ -231,6 +231,55 @@ describe('handle', () => {
     expect(deps.watched(3)).toBe(false);
   });
 
+  describe('reactions', () => {
+    const react = (deps: Deps, id: number, body: string) =>
+      handle({ method: 'POST', path: `/v1/posts/${id}/react`, query: {}, auth, body }, deps);
+
+    test('a thumbs up is typed into the tab and kept on the post', async () => {
+      const { deps, sent, posts } = setup();
+      const reply = await react(deps, 1, '{"emoji":"👍"}');
+      expect(reply).toEqual({ status: 200, body: { post: { id: 1, pane: 3, tab: 'gadget', text: 'built', at: 5, reaction: '👍' } } });
+      expect(sent).toEqual([[3, '👍']]);
+      expect(posts.list()[0].reaction).toBe('👍');
+      await react(deps, 1, '{"emoji":"❤️"}');
+      expect(posts.list()[0].reaction).toBe('❤️');
+      expect(sent.length).toBe(2);
+    });
+
+    test('only thumbs up, thumbs down and heart are reactions', async () => {
+      const { deps, sent } = setup();
+      for (const body of ['nope', '{}', '{"emoji":"rm -rf"}', '{"emoji":"🎉"}', '{"emoji":1}'])
+        expect((await react(deps, 1, body)).status).toBe(400);
+      expect(sent).toEqual([]);
+    });
+
+    test('no such post, a post of mine, or a post whose tab has gone: refused', async () => {
+      const { deps, sent, posts } = setup();
+      const mine = posts.add({ pane: 3, tab: 'gadget', text: 'hi', at: 6, mine: true });
+      const gone = posts.add({ pane: 8, tab: 'closed', text: 'bye', at: 7 });
+      expect((await react(deps, 99, '{"emoji":"👍"}')).status).toBe(404);
+      expect((await react(deps, mine.id, '{"emoji":"👍"}')).status).toBe(400);
+      expect((await react(deps, gone.id, '{"emoji":"👍"}')).status).toBe(404);
+      expect(sent).toEqual([]);
+    });
+
+    test('a tab without Claude gets no reaction: in a shell it would run as a command', async () => {
+      const { deps, sent, posts } = setup();
+      deps.tabs = () => [{ pane: 3, name: 'gadget', cwd: '/g', claude: false }];
+      expect((await react(deps, 1, '{"emoji":"👍"}')).status).toBe(409);
+      expect(sent).toEqual([]);
+      expect(posts.list()[0].reaction).toBeUndefined();
+    });
+
+    test('a reaction survives a save and reload', () => {
+      const posts = new Posts();
+      posts.add({ pane: 1, tab: 't', text: 'x', at: 0 });
+      expect(posts.react(1, '👎')?.reaction).toBe('👎');
+      expect(posts.react(7, '👎')).toBeUndefined();
+      expect(Posts.from(posts.dump()).list()[0].reaction).toBe('👎');
+    });
+  });
+
   test('unknown paths are 404', async () => {
     const { deps } = setup();
     expect((await handle({ method: 'GET', path: '/etc/passwd', query: {}, auth }, deps)).status).toBe(404);

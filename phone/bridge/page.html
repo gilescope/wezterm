@@ -6,96 +6,151 @@
 <meta name="referrer" content="no-referrer">
 <title>Summary</title>
 <style>
+  /* A star chart for each tab. Every tab gets its own constellation, drawn from its name:
+     the same tab always shows the same sky. The chart is the one bold thing; the rest is
+     quiet, boxless, and set in the house vocabulary: hairline headers, a left rail for
+     what needs attention, blue for structure, amber for "needs you", crimson for trouble. */
   :root {
-    color-scheme: light dark;
-    --bg: #fbfaf7; --ink: #1c1b19; --dim: #6b675f; --line: #dedad2; --card: #ffffff;
-    --accent: #1a7fc1; --ask: #b45f00; --ask-bg: #fff1dc; --mine: #1a7fc1;
+    color-scheme: dark;
+    --hue: 205;
+    --night: #0c121d; --ink: #e9eef6; --soft: #a8b4c7; --faint: #66758d; --line: #1f2b40;
+    --blue: #4aa8e8; --amber: #ffb000; --crimson: #ea5f98;
+    --star: hsl(var(--hue) 90% 76%); --thread: hsl(var(--hue) 70% 62% / .55);
+    --glow: hsl(var(--hue) 90% 62% / .22);
+    --voice: ui-serif, "New York", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    --body: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    --data: "JuliaMono", ui-monospace, "SF Mono", Menlo, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #14161a; --ink: #e9e6df; --dim: #9a968d; --line: #2c3037; --card: #1c1f25;
-            --accent: #58b0ea; --ask: #ffb000; --ask-bg: #33270c; --mine: #2a6f9f; }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --night: #f2f5f9; --ink: #101826; --soft: #44536a; --faint: #7d8aa0; --line: #d5dce7;
+      --blue: #1a7fc1; --amber: #a86700; --crimson: #b2185f;
+      --star: hsl(var(--hue) 75% 34%); --thread: hsl(var(--hue) 60% 40% / .5);
+      --glow: hsl(var(--hue) 80% 50% / .14);
+    }
   }
   * { box-sizing: border-box; }
-  html { background: var(--bg); }
-  body { margin: 0; color: var(--ink);
-         font: 18px/1.5 -apple-system, "Helvetica Neue", sans-serif; }
-  main { max-width: 860px; margin: 0 auto; padding: 28px 24px 64px; }
-  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 6px; text-wrap: balance; }
-  .place { color: var(--dim); font: 15px/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
-  .chip { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 14px; font-weight: 600;
-          border: 1px solid var(--line); color: var(--dim); margin-left: 8px; vertical-align: middle; }
-  .gtd .row { display: grid; grid-template-columns: 190px 1fr; gap: 6px 20px; padding: 16px 0; border-top: 1px solid var(--line); }
-  .gtd .row h2 { margin: 6px 0 0; }
-  .gtd p { margin: 0; text-wrap: pretty; }
-  .gtd .big { font-size: 22px; line-height: 1.4; }
-  .next { font-size: 22px; line-height: 1.4; }
-  .next.ask { background: var(--ask-bg); border: 1px solid var(--ask); border-radius: 14px; padding: 14px 18px; }
-  .next .who { display: block; color: var(--dim); font-size: 15px; margin-top: 4px; }
-  .none { color: var(--dim); }
-  @media (max-width: 620px) { .gtd .row { grid-template-columns: 1fr; } }
-  a { color: var(--accent); }
-  section { margin-top: 28px; }
-  h2 { font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
-  .tag { display: inline-block; background: var(--ask); color: #fff; border-radius: 999px; padding: 1px 12px;
-         font-size: 14px; font-weight: 700; margin-bottom: 8px; }
-  .switch { display: flex; align-items: center; gap: 14px; background: var(--card); border: 1px solid var(--line);
-            border-radius: 14px; padding: 14px 18px; }
-  .switch p { margin: 0; } .switch .sub { color: var(--dim); font-size: 15px; }
-  button.toggle { margin-left: auto; width: 62px; height: 34px; border-radius: 999px; border: 1px solid var(--line);
-                  background: var(--line); position: relative; cursor: pointer; flex: none; }
-  button.toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%;
-                         background: #fff; transition: left .15s; }
-  button.toggle[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
-  button.toggle[aria-checked="true"]::after { left: 31px; }
-  button.toggle:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  ol { list-style: none; margin: 0; padding: 0; }
-  li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 64px 1fr; gap: 12px; }
-  li time { color: var(--dim); font-size: 15px; font-variant-numeric: tabular-nums; padding-top: 2px; }
-  li.mine p { color: var(--dim); } li.mine p::before { content: "You: "; font-weight: 600; }
-  li p { margin: 0; overflow-wrap: anywhere; }
-  .react { margin-left: 8px; }
-  .problem { background: var(--ask-bg); border: 1px solid var(--ask); border-radius: 10px; padding: 10px 14px; margin-bottom: 18px; }
+  html { background: var(--night); }
+  body { margin: 0; color: var(--ink); font: 17px/1.6 var(--body); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  main { position: relative; max-width: 860px; margin: 0 auto; padding: 44px 28px 80px; }
   [hidden] { display: none !important; }
-  @media (prefers-reduced-motion: reduce) { button.toggle::after { transition: none; } }
+  a { color: inherit; text-decoration: underline dotted var(--faint); text-underline-offset: 4px; }
+  a:hover { color: var(--blue); text-decoration-color: var(--blue); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--blue); outline-offset: 4px; border-radius: 4px; }
+
+  /* The same sky again, huge and faint, drifting off the top corner. */
+  #sky { position: absolute; top: -150px; right: -210px; width: 640px; height: 640px; opacity: .2; pointer-events: none;
+    -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent 96%); mask-image: radial-gradient(closest-side, #000 35%, transparent 96%); }
+
+  .plate { position: relative; display: grid; grid-template-columns: 176px 1fr; gap: 30px; align-items: center; }
+  #chart { width: 176px; height: 176px; border-radius: 50%; background: radial-gradient(circle at 50% 45%, var(--glow), transparent 70%); }
+  h1 { margin: 0; font: 700 34px/1.15 var(--data); letter-spacing: -.02em; overflow-wrap: anywhere; }
+  .status { margin: 10px 0 0; font: 600 13px/1 var(--data); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+  .status[data-status="running"] { color: var(--blue); }
+  .status[data-status="review"] { color: var(--star); }
+  .status[data-status="blocked"] { color: var(--crimson); }
+  .where { margin: 14px 0 0; font: 14px/1.7 var(--data); color: var(--soft); overflow-wrap: anywhere; }
+  .where .sep { color: var(--line); margin: 0 9px; }
+
+  /* House header: ── .name ───────── */
+  .head { display: flex; align-items: center; gap: 12px; margin: 46px 0 14px; font: 13px/1 var(--data); color: var(--faint); white-space: nowrap; }
+  .head::before { content: ""; width: 26px; height: 1px; background: var(--line); }
+  .head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .head .when { color: var(--soft); }
+
+  .goal { margin: 0; font: italic 400 27px/1.42 var(--voice); text-wrap: pretty; max-width: 30em; }
+
+  /* Next action: the line the eye should land on. No box: size, and a rail when it is yours. */
+  .next { display: grid; grid-template-columns: auto 1fr; gap: 0 16px; padding: 4px 0 4px 18px; border-left: 2px solid var(--blue); }
+  .next .mark { font: 700 26px/1.3 var(--data); color: var(--blue); }
+  #next-text { font: 500 26px/1.36 var(--voice); text-wrap: pretty; }
+  .tag { display: block; margin-bottom: 6px; font: 700 13px/1.2 var(--data); letter-spacing: .1em; }
+  .next .from { grid-column: 2; margin-top: 8px; font: 13px/1.4 var(--data); color: var(--faint); }
+  .next.yours { border-left-color: var(--star); } .next.yours .mark, .next.yours .tag { color: var(--star); }
+  .next.ask { border-left-color: var(--amber); } .next.ask .mark, .next.ask .tag { color: var(--amber); }
+  .next.none { border-left-color: var(--line); } .next.none .mark { color: var(--line); }
+  .next.none #next-text { font-style: italic; font-weight: 400; color: var(--faint); }
+
+  #progress { margin: 0; font-size: 19px; line-height: 1.55; color: var(--ink); text-wrap: pretty; max-width: 38em; }
+
+  .switch { display: flex; align-items: center; gap: 18px; }
+  .switch p { margin: 0; } .switch .sub { font: 13px/1.5 var(--data); color: var(--faint); }
+  button.toggle { margin-left: auto; flex: none; width: 56px; height: 30px; border-radius: 999px; border: 1px solid var(--line);
+    background: transparent; position: relative; cursor: pointer; transition: border-color .2s, box-shadow .2s; }
+  button.toggle::after { content: ""; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--faint); transition: left .22s cubic-bezier(.3, 1.4, .6, 1), background .2s, box-shadow .2s; }
+  button.toggle[aria-checked="true"] { border-color: var(--star); box-shadow: 0 0 18px var(--glow); }
+  button.toggle[aria-checked="true"]::after { left: 30px; background: var(--star); box-shadow: 0 0 10px var(--star); }
+
+  /* History: a ship's log. Time, a mark for what kind of entry, the entry. */
+  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+  li { display: grid; grid-template-columns: 52px 22px 1fr; gap: 0 10px; align-items: baseline; }
+  li time { font: 13px/1.6 var(--data); color: var(--faint); font-variant-numeric: tabular-nums; }
+  li .mark { font: 15px/1.6 var(--data); color: var(--blue); text-align: center; }
+  li.ask .mark { color: var(--amber); } li.mine .mark { color: var(--star); }
+  li p { margin: 0; overflow-wrap: anywhere; text-wrap: pretty; color: var(--soft); }
+  li:first-child p { color: var(--ink); }
+  li.mine p { font-style: italic; }
+  li .then { grid-column: 3; font: 13px/1.6 var(--data); color: var(--faint); }
+  .react { margin-left: 8px; font-style: normal; }
+
+  .problem { margin: 0 0 28px; padding: 2px 0 2px 16px; border-left: 2px solid var(--crimson); color: var(--crimson); font: 14px/1.6 var(--data); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (max-width: 600px) {
+    main { padding: 28px 18px 60px; }
+    .plate { grid-template-columns: 1fr; gap: 14px; } #chart { width: 132px; height: 132px; }
+    h1 { font-size: 27px; } .goal { font-size: 23px; } #next-text { font-size: 22px; }
+  }
 </style>
 </head>
 <body>
 <main>
+  <canvas id="sky" width="640" height="640" aria-hidden="true"></canvas>
   <p class="problem" id="problem" hidden></p>
-  <header>
-    <h1><span id="name">Summary</span><span class="chip" id="status" hidden></span></h1>
-    <div class="place" id="place"></div>
-    <p id="ref" hidden></p>
+
+  <header class="plate">
+    <canvas id="chart" width="176" height="176" role="img" aria-label="This tab's own constellation"></canvas>
+    <div>
+      <h1 id="name">Summary</h1>
+      <p class="status" id="status" hidden></p>
+      <p class="where" id="where"></p>
+    </div>
   </header>
 
-  <!-- Getting Things Done: why, where it is, and the very next action. -->
-  <section class="gtd">
-    <div class="row" id="goal-row" hidden>
-      <h2>Goal</h2>
-      <p class="big" id="goal"></p>
-    </div>
-    <div class="row" id="progress-row" hidden>
-      <h2 id="progress-title">In progress</h2>
-      <p id="progress"></p>
-    </div>
-    <div class="row" id="next-row">
-      <h2>Next action</h2>
-      <div class="next" id="next"></div>
+  <!-- Getting Things Done: why, the very next action, and where it is. -->
+  <section id="goal-row" hidden>
+    <h2 class="head">.goal</h2>
+    <p class="goal" id="goal"></p>
+  </section>
+
+  <section id="next-row">
+    <h2 class="head">.next action</h2>
+    <div class="next" id="next">
+      <span class="mark" aria-hidden="true">▸</span>
+      <div id="next-text"></div>
+      <div class="from" id="next-from" hidden></div>
     </div>
   </section>
 
+  <section id="progress-row" hidden>
+    <h2 class="head">.in progress <span class="when" id="progress-when" hidden></span></h2>
+    <p id="progress"></p>
+  </section>
+
   <section>
+    <h2 class="head">.summaries</h2>
     <div class="switch">
       <div>
-        <p><strong>Summarise this tab</strong></p>
-        <p class="sub" id="switch-sub">Off: nothing is read or sent.</p>
+        <p>Summarise this tab</p>
+        <p class="sub" id="switch-sub">off · nothing is read or sent</p>
       </div>
       <button class="toggle" id="toggle" role="switch" aria-checked="false" aria-label="Summarise this tab"></button>
     </div>
   </section>
 
   <section id="history-section" hidden>
-    <h2>History</h2>
+    <h2 class="head">.log</h2>
     <ol id="history"></ol>
   </section>
 </main>
@@ -104,7 +159,8 @@
   const pane = Number(location.pathname.split('/').pop());
   const token = new URLSearchParams(location.hash.slice(1)).get('k') ?? '';
   const $ = (id) => document.getElementById(id);
-  const show = (id, text) => { const el = $(id); el.hidden = !text; if (text) el.textContent = text; return el; };
+  const show = (id, text) => { const node = $(id); node.hidden = !text; if (text) node.textContent = text; return node; };
+  const el = (tag, className, text) => { const made = document.createElement(tag); if (className) made.className = className; if (text) made.textContent = text; return made; };
 
   async function call(path, body) {
     const reply = await fetch(path, {
@@ -118,22 +174,86 @@
 
   const age = (at) => {
     const s = Math.floor((Date.now() - at) / 1000);
-    return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+    return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
   };
+  const clock = (at) => {
+    const d = new Date(at), today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  };
+  const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+  // A stack entry's Why reads "is …", "part of …", "unblocks …": as a goal it drops the "is".
+  const asGoal = (why) => capital(why.replace(/^is (an? |the )?/i, (m, article) => article ?? ''));
+  const prLabel = (url) => { const m = /github\.com\/[^/]+\/([^/]+)\/(pull|issues)\/(\d+)/.exec(url); return m ? `${m[2] === 'pull' ? 'PR' : 'issue'} ${m[3]} ↗` : url.replace(/^https?:\/\//, ''); };
+
+  // ---- The chart. Seeded by the tab's name, so a tab keeps its sky for life. ----
+  const seedOf = (name) => { let h = 2166136261; for (const c of name) h = Math.imul(h ^ c.codePointAt(0), 16777619); return h >>> 0; };
+  const random = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  function drawChart(canvas, name, grand) {
+    const size = canvas.clientWidth || canvas.width, ratio = window.devicePixelRatio || 1;
+    canvas.width = canvas.height = size * ratio;
+    const g = canvas.getContext('2d'), css = getComputedStyle(document.documentElement);
+    const colour = (token) => css.getPropertyValue(token).trim();
+    const rand = random(seedOf(name)), R = size / 2 - 4;
+    g.setTransform(ratio, 0, 0, ratio, (size / 2) * ratio, (size / 2) * ratio);
+    // Graticule: three rings, and a tick every 15 degrees like a chart's bezel.
+    g.strokeStyle = colour('--faint'); g.globalAlpha = .45; g.lineWidth = grand ? 1.4 : 1;
+    for (const r of [1, .66, .33]) { g.beginPath(); g.arc(0, 0, R * r, 0, Math.PI * 2); g.stroke(); }
+    for (let i = 0; i < 24; i++) {
+      const a = (i * Math.PI) / 12, long = i % 6 === 0;
+      g.beginPath(); g.moveTo(Math.cos(a) * R, Math.sin(a) * R); g.lineTo(Math.cos(a) * R * (long ? .9 : .95), Math.sin(a) * R * (long ? .9 : .95)); g.stroke();
+    }
+    // A tilted orbit, dashed.
+    g.save(); g.rotate(rand() * Math.PI); g.setLineDash([2, 5]); g.globalAlpha = .5;
+    g.beginPath(); g.ellipse(0, 0, R * (.5 + rand() * .3), R * (.16 + rand() * .2), 0, 0, Math.PI * 2); g.stroke(); g.restore();
+    // Stars, then the thread that joins the brightest into this tab's figure.
+    const stars = Array.from({ length: 9 + Math.floor(rand() * 5) }, () => {
+      const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * R * .8;
+      return { x: Math.cos(a) * d, y: Math.sin(a) * d, m: .9 + rand() * rand() * 3.4 };
+    }).sort((p, q) => q.m - p.m);
+    const figure = [stars[0]], rest = stars.slice(1, 7);
+    while (rest.length) { // nearest neighbour: lines that never look scribbled
+      const last = figure[figure.length - 1];
+      rest.sort((p, q) => Math.hypot(p.x - last.x, p.y - last.y) - Math.hypot(q.x - last.x, q.y - last.y));
+      figure.push(rest.shift());
+    }
+    g.globalAlpha = 1; g.strokeStyle = colour('--thread'); g.lineWidth = grand ? 1.6 : 1.1; g.lineJoin = 'round';
+    g.beginPath(); figure.forEach((s, i) => (i ? g.lineTo(s.x, s.y) : g.moveTo(s.x, s.y))); g.stroke();
+    const star = colour('--star');
+    for (const [i, s] of stars.entries()) {
+      g.fillStyle = star; g.globalAlpha = i < 7 ? 1 : .55;
+      if (i < 2) { g.shadowColor = star; g.shadowBlur = 14; }
+      g.beginPath(); g.arc(s.x, s.y, s.m * (grand ? 1.5 : 1), 0, Math.PI * 2); g.fill();
+      g.shadowBlur = 0;
+      if (i < 2) { // the two brightest get a cross flare
+        g.strokeStyle = star; g.globalAlpha = .7; g.lineWidth = .8; const f = s.m * 3.4;
+        g.beginPath(); g.moveTo(s.x - f, s.y); g.lineTo(s.x + f, s.y); g.moveTo(s.x, s.y - f); g.lineTo(s.x, s.y + f); g.stroke();
+      }
+    }
+  }
+  let charted = '';
+  function chart(name, force) {
+    if (name === charted && !force) return;
+    charted = name;
+    document.documentElement.style.setProperty('--hue', seedOf(name) % 360);
+    drawChart($('chart'), name, false);
+    drawChart($('sky'), name, true);
+  }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => chart(charted, true));
 
   let watched = false;
   function drawSwitch() {
     $('toggle').setAttribute('aria-checked', String(watched));
-    $('switch-sub').textContent = watched ? 'Its text goes to Claude.' : 'Off: nothing is read or sent.';
+    $('switch-sub').textContent = watched ? 'on · its new text goes to Claude' : 'off · nothing is read or sent';
   }
   $('toggle').addEventListener('click', async () => {
     try {
       watched = (await call(`/v1/tabs/${pane}/watch`, { on: !watched })).watched;
       drawSwitch();
       setTimeout(refresh, 4000); // the catch-up post takes a few seconds
-    } catch (error) { show('problem', error.message); }
+    } catch (error) { show('problem', `✗ ${error.message}`); }
   });
 
+  const STATUS = { running: '⟳ running', review: '⌖ in review', blocked: '✗ blocked', idle: '⏸︎ idle', done: '◈ done' };
   let context;
   async function refresh() {
     try {
@@ -142,16 +262,21 @@
       const tab = tabs.find((t) => t.pane === pane);
       if (!tab) throw new Error('This is no longer a main tab.');
       show('problem', '');
+      const name = context.name ?? tab.name;
       document.title = `Summary · ${tab.name}`;
-      show('name', context.name ?? tab.name);
-      show('status', context.status);
-      show('place', [context.cwd, context.branch].filter(Boolean).join('  ·  '));
-      const ref = $('ref');
-      ref.hidden = !context.ref;
+      chart(name);
+      $('name').textContent = name;
+      show('status', context.status && (STATUS[context.status] ?? context.status)).dataset.status = context.status ?? '';
+      const where = $('where');
+      where.replaceChildren();
+      for (const part of [context.cwd, context.branch].filter(Boolean)) {
+        if (where.childNodes.length) where.append(el('span', 'sep', '·'));
+        where.append(part);
+      }
       if (context.ref) {
-        const link = document.createElement('a');
-        link.href = context.ref; link.textContent = context.ref; link.rel = 'noreferrer';
-        ref.replaceChildren(link);
+        if (where.childNodes.length) where.append(el('span', 'sep', '·'));
+        const link = el('a', '', prLabel(context.ref)); link.href = context.ref; link.rel = 'noreferrer';
+        where.append(link);
       }
       watched = tab.watched;
       drawSwitch();
@@ -161,44 +286,43 @@
       const state = theirs.find((post) => !post.asks);
 
       $('goal-row').hidden = !context.why;
-      if (context.why) $('goal').textContent = context.why;
+      if (context.why) $('goal').textContent = asGoal(context.why);
+
+      // A question to you is the next action, and it is yours. Else what the tab said comes
+      // next; else what the stack entry planned; else what its pull request implies.
+      const [text, from] = ask ? [ask.text, ask.next]
+        : theirs[0]?.next ? [theirs[0].next, `from the tab · ${age(theirs[0].at)}`]
+        : context.next ? [context.next, `from the ${context.nextFrom ?? 'stack entry'}`]
+        : ['Nothing written down yet.', ''];
+      const yours = !ask && /^yours:\s*/i.test(text), none = !ask && !theirs[0]?.next && !context.next;
+      const body = $('next-text');
+      body.replaceChildren();
+      if (ask) body.append(el('span', 'tag', '⚠︎ NEEDS YOU'));
+      else if (yours) body.append(el('span', 'tag', '⌖ YOURS'));
+      body.append(capital(text.replace(/^yours:\s*/i, '')));
+      $('next').className = `next${ask ? ' ask' : yours ? ' yours' : none ? ' none' : ''}`;
+      show('next-from', from);
 
       // What the tab last reported beats the stack's hand-written line, which goes stale.
       const progress = state?.text ?? context.doing;
       $('progress-row').hidden = !progress;
       if (progress) {
-        $('progress').textContent = progress;
-        $('progress-title').textContent = state ? `In progress · ${age(state.at)}` : 'In progress';
+        $('progress').textContent = capital(progress);
+        show('progress-when', state ? `· ${age(state.at)}` : '');
       }
-
-      // A question to you is the next action, and it is yours. Else what the tab said comes
-      // next; else what the stack entry planned.
-      const next = $('next');
-      next.replaceChildren();
-      next.className = ask ? 'next ask' : 'next';
-      const line = (text, who) => {
-        const body = document.createElement('div'); body.textContent = text; next.append(body);
-        if (who) { const by = document.createElement('span'); by.className = 'who'; by.textContent = who; next.append(by); }
-      };
-      if (ask) {
-        const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Needs you'; next.append(tag);
-        line(ask.text, ask.next);
-      } else if (theirs[0]?.next) line(theirs[0].next, `from the tab · ${age(theirs[0].at)}`);
-      else if (context.next) line(context.next, `from the ${context.nextFrom ?? 'stack entry'}`);
-      else { line('None recorded.'); next.classList.add('none'); }
 
       $('history-section').hidden = posts.length === 0;
       $('history').replaceChildren(...posts.map((post) => {
-        const item = document.createElement('li');
-        if (post.mine) item.className = 'mine';
-        const time = document.createElement('time'); time.textContent = age(post.at);
-        const text = document.createElement('p'); text.textContent = post.asks ? `Asked: ${post.text}` : post.text;
-        if (post.reaction) { const r = document.createElement('span'); r.className = 'react'; r.textContent = post.reaction; text.append(r); }
-        item.append(time, text);
+        const item = el('li', post.mine ? 'mine' : post.asks ? 'ask' : '');
+        const time = el('time', '', clock(post.at)); time.title = age(post.at);
+        const said = el('p', '', post.text);
+        if (post.reaction) said.append(el('span', 'react', post.reaction));
+        item.append(time, el('span', 'mark', post.mine ? '▸' : post.asks ? '⚠︎' : '◈'), said);
+        if (post.next && !post.asks) item.append(el('span', 'then', `▸ ${post.next}`));
         return item;
       }));
     } catch (error) {
-      show('problem', error instanceof TypeError ? 'The bridge is not running. It starts with wezterm; retrying.' : error.message);
+      show('problem', `✗ ${error instanceof TypeError ? 'The bridge is not running. It starts with wezterm; retrying.' : error.message}`);
     }
   }
   refresh();

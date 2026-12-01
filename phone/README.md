@@ -29,9 +29,10 @@ The bridge can type into a terminal, so reaching it is as good as sitting at the
   shared screen. Deleting `~/.local/state/wezterm/phone/token` and pairing again revokes it.
 * Messages go only to main tabs, at most 4000 characters, and never hold control characters.
 * Tabs are opt-in: a tab is not read, and none of its text reaches Claude, until its
-  "Summarise this tab" switch is turned on in the app. The first look after that is only a
-  baseline, so text from before the switch is never sent. The choice lives in the bridge's
-  memory: restart the bridge and every tab is off again.
+  "Summarise this tab" switch is turned on in the app. Switching on sends the end of the
+  session so far (the last 200 lines, at most 8000 characters) for a catch-up post, then
+  only what is new. The choice lives in the bridge's memory: restart the bridge and every
+  tab is off again.
 * Text from a switched-on tab is sent to Claude to be summarised, with no tools and told to
   treat it as data. Posts are kept in `~/.local/state/wezterm/phone/posts.json` (mode 0600).
 

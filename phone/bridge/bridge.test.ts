@@ -116,6 +116,15 @@ describe('summarise', () => {
     expect(prompt).toContain('<terminal>\ncargo test\nok\n</terminal>');
   });
 
+  test('a catch-up prompt asks for where the session stands, not for news', () => {
+    const news = summaryPrompt({ tab: 'widget', claude: false, text: 'x' });
+    const soFar = summaryPrompt({ tab: 'widget', claude: false, text: 'x', soFar: true });
+    expect(news).toContain('New output since the last look');
+    expect(soFar).not.toContain('New output');
+    expect(soFar).toContain('so far');
+    expect(soFar).toContain('<terminal>\nx\n</terminal>');
+  });
+
   test('SKIP, or nothing, means no post', () => {
     for (const reply of ['SKIP', ' skip.\n', '', '   ']) expect(parseVerdict(reply)).toBeUndefined();
   });
@@ -235,13 +244,13 @@ describe('watcher', () => {
     const on = new Set<number>();
     const screen = new Map([[3, 'start'], [4, 'start']]);
     const reads: number[] = [];
-    const asked: [number, string][] = [];
+    const asked: [number, string, string?][] = [];
     const posted: string[] = [];
     const look = watcher({
       watched: (pane) => on.has(pane),
       tabs: () => [tab, other],
       read: async (pane) => (reads.push(pane), screen.get(pane)!),
-      summarise: async (to, news) => (asked.push([to.pane, news]), news === 'dull' ? undefined : `summary of ${news}`),
+      summarise: async (to, news, soFar) => (asked.push(soFar ? [to.pane, news, 'so far'] : [to.pane, news]), news === 'dull' ? undefined : `summary of ${news}`),
       post: (_tab, text) => void posted.push(text),
       minNews: 3,
       problem: (_tab, error) => { throw error; },
@@ -259,31 +268,39 @@ describe('watcher', () => {
     screen.set(4, 'start\nsecret work');
     await look();
     expect(reads).toEqual([3, 3]);
-    expect(asked).toEqual([[3, 'tests pass']]);
+    expect(asked.map(([pane]) => pane)).toEqual([3, 3]);
   });
 
-  test('the first look after opting in is a baseline; later news is summarised and posted', async () => {
+  test('opting in summarises the session so far; later looks summarise only the news', async () => {
     const { on, screen, asked, posted, look } = setup();
     on.add(3);
     await look();
-    expect(asked).toEqual([]);
+    expect(asked).toEqual([[3, 'start', 'so far']]);
+    await look();
     screen.set(3, 'start\ntests pass');
     await look();
-    expect(posted).toEqual(['summary of tests pass']);
+    expect(asked.slice(1)).toEqual([[3, 'tests pass']]);
+    expect(posted).toEqual(['summary of start', 'summary of tests pass']);
   });
 
-  test('text that appeared while a tab was opted out is never sent after opting in again', async () => {
+  test('opting out and in again starts over with the session so far', async () => {
     const { on, screen, asked, look } = setup();
     on.add(3);
     await look();
     on.delete(3);
     await look();
-    screen.set(3, 'start\nwritten while out');
+    screen.set(3, 'start\nmore');
     on.add(3);
     await look();
-    screen.set(3, 'start\nwritten while out\nwritten while in');
+    expect(asked[1]).toEqual([3, 'start\nmore', 'so far']);
+  });
+
+  test('an empty tab has no session to summarise', async () => {
+    const { on, screen, asked, look } = setup();
+    screen.set(3, ' \n\n');
+    on.add(3);
     await look();
-    expect(asked).toEqual([[3, 'written while in']]);
+    expect(asked).toEqual([]);
   });
 
   test('news under the threshold waits and adds up; no summary means no post', async () => {
@@ -292,12 +309,12 @@ describe('watcher', () => {
     await look();
     screen.set(3, 'start\nab');
     await look();
-    expect(asked).toEqual([]);
+    expect(asked.slice(1)).toEqual([]);
     screen.set(3, 'start\nab\ncd');
     await look();
-    expect(asked).toEqual([[3, 'ab\ncd']]);
+    expect(asked.slice(1)).toEqual([[3, 'ab\ncd']]);
     screen.set(3, 'start\nab\ncd\ndull');
     await look();
-    expect(posted).toEqual(['summary of ab\ncd']);
+    expect(posted).toEqual(['summary of start', 'summary of ab\ncd']);
   });
 });

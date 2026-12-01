@@ -146,7 +146,7 @@ struct ThreadView: View {
         Toggle(isOn: Binding(get: { tab.watched }, set: { on in Task { await feed.watch(pane, on: on) } })) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Summarise this tab").font(.headline)
-                Text(tab.watched ? "Its new text goes to Claude." : "Off: nothing is read or sent.")
+                Text(tab.watched ? "Its text goes to Claude." : "Off: nothing is read or sent.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }

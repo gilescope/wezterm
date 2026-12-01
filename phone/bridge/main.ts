@@ -94,6 +94,10 @@ async function serve() {
   // Opt-in, per tab, from the phone. Kept in memory only: a restarted bridge reads nothing
   // until asked again (pane numbers are also reused, so a saved choice could hit another tab).
   const watched = new Set<number>();
+  // An opt-in should not sit for two minutes: it ends the wait between looks, or, if a look
+  // is under way, asks for another straight after.
+  let again = false;
+  let wake = () => {};
 
   Bun.serve({
     hostname: BIND,
@@ -111,24 +115,29 @@ async function serve() {
           body: request.method === 'POST' ? await request.text() : undefined,
         },
         { token, tabs, posts, send, now: Date.now, watched: (pane) => watched.has(pane),
-          watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)) },
+          watch: (pane, on) => {
+            if (on) watched.add(pane);
+            else watched.delete(pane);
+            again = true;
+            wake();
+          } },
       ).catch((error) => ({ status: 502, body: { error: String(error?.message ?? error) } }));
       if (request.method === 'POST' && reply.status === 200) save();
       return Response.json(reply.body, { status: reply.status });
     },
   });
-  console.log(`tabfeed bridge on ${BIND}:${PORT}; ${tabs().length} main tabs; none is read until the phone opts it in (looks every ${EVERY_MS / 1000}s)`);
+  console.log(`tabfeed bridge on ${BIND}:${PORT}; ${tabs().length} main tabs; none is read until the phone opts it in, then its session so far is summarised (looks every ${EVERY_MS / 1000}s)`);
 
   const look = watcher({
     watched: (pane) => watched.has(pane),
     tabs,
     read: (pane) => run(wez('get-text', '--pane-id', String(pane), '--start-line', '-200')),
-    summarise: async (tab, news) =>
+    summarise: async (tab, news, soFar) =>
       parseVerdict(
         await run(
           [CLAUDE, '-p', '--model', MODEL, '--tools', '', '--no-session-persistence', '--strict-mcp-config',
             '--setting-sources', '', '--system-prompt', SYSTEM],
-          summaryPrompt({ tab: tab.name, claude: tab.claude, text: news }),
+          summaryPrompt({ tab: tab.name, claude: tab.claude, text: news, soFar }),
           90_000,
         ),
       ),
@@ -141,7 +150,8 @@ async function serve() {
   });
   for (;;) {
     await look();
-    await Bun.sleep(EVERY_MS);
+    if (!again) await Promise.race([Bun.sleep(EVERY_MS), new Promise<void>((resolve) => (wake = resolve))]);
+    again = false;
   }
 }
 

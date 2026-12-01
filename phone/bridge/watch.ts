@@ -6,8 +6,9 @@ export type WatchDeps = {
   watched: (pane: number) => boolean;
   tabs: () => Tab[];
   read: (pane: number) => Promise<string>;
-  /** The post for this news, or nothing when it is not worth one. */
-  summarise: (tab: Tab, news: string) => Promise<string | undefined>;
+  /** The post for this text, or nothing when it is not worth one. `soFar`: the text is the
+   *  session up to the opt-in rather than news since the last look. */
+  summarise: (tab: Tab, news: string, soFar: boolean) => Promise<string | undefined>;
   post: (tab: Tab, text: string) => void;
   /** Characters; less is a prompt or a spinner. */
   minNews: number;
@@ -16,8 +17,8 @@ export type WatchDeps = {
 
 /** One look at every opted-in tab per call: reads its text and posts a summary of the news. */
 export function watcher(deps: WatchDeps): () => Promise<void> {
-  // What each pane showed at the last look. The first look after opting in is only a
-  // baseline: text from before the opt-in (or from while opted out) is never sent.
+  // What each pane showed at the last look. The first look after opting in has none, so it
+  // summarises the session so far: the owner asked to follow the tab and wants to catch up.
   const seen = new Map<number, string>();
   return async () => {
     const tabs = deps.tabs();
@@ -27,11 +28,12 @@ export function watcher(deps: WatchDeps): () => Promise<void> {
       try {
         const text = await deps.read(tab.pane);
         const before = seen.get(tab.pane);
-        const news = before === undefined ? '' : newText(before, text);
-        if (before !== undefined && news.length < deps.minNews) continue; // keep the baseline: small news adds up
+        const soFar = before === undefined;
+        const news = newText(before ?? '', text);
+        if (!soFar && news.length < deps.minNews) continue; // keep the baseline: small news adds up
         seen.set(tab.pane, text);
         if (!news) continue;
-        const summary = await deps.summarise(tab, news);
+        const summary = await deps.summarise(tab, news, soFar);
         if (summary && deps.watched(tab.pane)) deps.post(tab, summary);
       } catch (error) {
         deps.problem(tab, error);

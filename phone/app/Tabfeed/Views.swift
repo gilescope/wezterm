@@ -56,6 +56,17 @@ struct ReactionBadge: View {
     }
 }
 
+/// Marks a post where the tab stopped to wait on its owner.
+struct NeedsYou: View {
+    var body: some View {
+        Label("Needs you", systemImage: "hand.raised.fill")
+            .font(.subheadline.bold())
+            .padding(.horizontal, 10).padding(.vertical, 3)
+            .foregroundStyle(.white)
+            .background(.orange, in: Capsule())
+    }
+}
+
 struct PostRow: View {
     let post: Post
 
@@ -69,6 +80,7 @@ struct PostRow: View {
                     Spacer()
                     Text(Post.age(of: post.date)).font(.subheadline).foregroundStyle(.secondary)
                 }
+                if post.isAsk { NeedsYou() }
                 Text(post.text).font(.title3)
                 ReactionBadge(post: post)
             }
@@ -87,8 +99,20 @@ struct FeedView: View {
                 ContentUnavailableView("Nothing yet", systemImage: "text.bubble",
                                        description: Text("Nothing is read until you switch a tab on: open Tabs, pick one, and turn on Summarise."))
             }
-            ForEach(feed.posts) { post in
-                NavigationLink(value: post.pane) { PostRow(post: post) }
+            // Tabs stopped on a question come first: they make no progress until answered.
+            let waiting = Post.waiting(feed.posts)
+            if !waiting.isEmpty {
+                Section("Waiting on you") {
+                    ForEach(waiting) { post in
+                        NavigationLink(value: post.pane) { PostRow(post: post) }
+                            .listRowBackground(Color.orange.opacity(0.12))
+                    }
+                }
+            }
+            Section(waiting.isEmpty ? "" : "Latest") {
+                ForEach(feed.posts.filter { post in !waiting.contains { $0.id == post.id } }) { post in
+                    NavigationLink(value: post.pane) { PostRow(post: post) }
+                }
             }
         }
         .listStyle(.plain)
@@ -103,9 +127,13 @@ struct TabsView: View {
     @Environment(Feed.self) private var feed
     @State private var confirmUnpair = false
 
+    private static func rank(_ entry: (offset: Int, element: TabInfo)) -> (Int, Int, Int) {
+        (entry.element.latest?.isAsk == true ? 1 : 0, entry.element.latest?.id ?? 0, -entry.offset)
+    }
+
     var body: some View {
-        // Tabs with the freshest news first; the quiet ones keep the terminal's order.
-        List(feed.tabs.enumerated().sorted { ($0.element.latest?.id ?? 0, -$0.offset) > ($1.element.latest?.id ?? 0, -$1.offset) }.map(\.element)) { tab in
+        // Tabs waiting on you first, then the freshest news; the quiet ones keep the terminal's order.
+        List(feed.tabs.enumerated().sorted { Self.rank($0) > Self.rank($1) }.map(\.element)) { tab in
             NavigationLink(value: tab.pane) {
                 HStack(alignment: .top, spacing: 12) {
                     Badge(name: tab.name)
@@ -125,6 +153,7 @@ struct TabsView: View {
                                 Text(Post.age(of: latest.date)).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
+                        if tab.latest?.isAsk == true { NeedsYou() }
                         Text(tab.latest?.text ?? (tab.watched ? "No news yet" : "Off: not read, nothing sent to Claude")).font(.body).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
@@ -225,12 +254,13 @@ struct Bubble: View {
 
     var body: some View {
         VStack(alignment: post.isMine ? .trailing : .leading, spacing: 2) {
+            if post.isAsk { NeedsYou() }
             Text(post.text)
                 .font(.title3)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .foregroundStyle(post.isMine ? .white : .primary)
-                .background(post.isMine ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: RoundedRectangle(cornerRadius: 18))
+                .background(post.isMine ? AnyShapeStyle(.tint) : post.isAsk ? AnyShapeStyle(.orange.opacity(0.2)) : AnyShapeStyle(.quaternary), in: RoundedRectangle(cornerRadius: 18))
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
                 .modifier(Reactable(post: post))
             ReactionBadge(post: post)

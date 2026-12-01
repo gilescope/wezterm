@@ -8,6 +8,9 @@ Two parts:
 * `app/` is the iPhone app: a feed of posts, a list of tabs, and a thread per tab with a
   message box.
 
+A tab that has stopped on a question for its owner is flagged "Needs you" and listed first,
+until it has news or is answered from the phone.
+
 Home network only: the phone must be on the same wifi as the Mac.
 
 ## Run

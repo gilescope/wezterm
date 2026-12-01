@@ -12,9 +12,21 @@ struct Post: Codable, Identifiable, Equatable {
     /// What the owner answered this post with; it was typed into the tab for Claude.
     var reaction: String?
 
+    /// Set when the tab stopped to wait on its owner: a question, a choice, a permission.
+    var asks: Bool?
+
     static let reactions = ["👍", "👎", "❤️"]
 
     var isMine: Bool { mine ?? false }
+    var isAsk: Bool { asks ?? false }
+
+    /// The questions still open, newest first: a tab waits on its owner for as long as its
+    /// newest post is a question. Anything after it (news, or a message from the phone) closes it.
+    static func waiting(_ posts: [Post]) -> [Post] {
+        var newest: [Int: Post] = [:]
+        for post in posts where post.id > (newest[post.pane]?.id ?? 0) { newest[post.pane] = post }
+        return newest.values.filter(\.isAsk).sorted { $0.id > $1.id }
+    }
     var date: Date { Date(timeIntervalSince1970: at / 1000) }
 
     /// Newest first, each id once.

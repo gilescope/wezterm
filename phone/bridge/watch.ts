@@ -1,4 +1,5 @@
 import { newText } from './delta';
+import type { Verdict } from './summarise';
 import type { Tab } from './tabs';
 
 export type WatchDeps = {
@@ -8,8 +9,9 @@ export type WatchDeps = {
   read: (pane: number) => Promise<string>;
   /** The post for this text, or nothing when it is not worth one. `soFar`: the text is the
    *  session up to the opt-in rather than news since the last look. */
-  summarise: (tab: Tab, news: string, soFar: boolean) => Promise<string | undefined>;
-  post: (tab: Tab, text: string) => void;
+  summarise: (tab: Tab, news: string, soFar: boolean) => Promise<Verdict | undefined>;
+  /** `asks`: the tab is waiting on its owner. */
+  post: (tab: Tab, text: string, asks?: true) => void;
   /** Characters; less is a prompt or a spinner. */
   minNews: number;
   problem: (tab: Tab, error: unknown) => void;
@@ -34,7 +36,7 @@ export function watcher(deps: WatchDeps): () => Promise<void> {
         seen.set(tab.pane, text);
         if (!news) continue;
         const summary = await deps.summarise(tab, news, soFar);
-        if (summary && deps.watched(tab.pane)) deps.post(tab, summary);
+        if (summary && deps.watched(tab.pane)) deps.post(tab, summary.text, summary.asks);
       } catch (error) {
         deps.problem(tab, error);
       }

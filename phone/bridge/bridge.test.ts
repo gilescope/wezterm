@@ -4,7 +4,7 @@ import { newText } from './delta';
 import { pairingLink } from './pairing';
 import { type Deps, handle } from './routes';
 import { Posts } from './posts';
-import { parseVerdict, summaryPrompt } from './summarise';
+import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
 import { watcher } from './watch';
 
@@ -130,10 +130,24 @@ describe('summarise', () => {
   });
 
   test('a summary is trimmed, unquoted and capped at 280 characters', () => {
-    expect(parseVerdict('  "Tests pass."  \n')).toBe('Tests pass.');
-    const long = parseVerdict('x'.repeat(400));
+    expect(parseVerdict('  "Tests pass."  \n')).toEqual({ text: 'Tests pass.' });
+    const long = parseVerdict('x'.repeat(400))?.text;
     expect(long?.length).toBe(280);
     expect(long?.endsWith('…')).toBe(true);
+  });
+
+  test('a reply that starts with ASK: marks a tab waiting on its owner', () => {
+    expect(parseVerdict('ASK: Send your email to the SEC, or use another address?')).toEqual({
+      text: 'Send your email to the SEC, or use another address?',
+      asks: true,
+    });
+    expect(parseVerdict(' "ask:  Approve the push?" ')).toEqual({ text: 'Approve the push?', asks: true });
+    expect(parseVerdict('ASK:')).toBeUndefined();
+    expect(parseVerdict('Asked the SEC for filings.')).toEqual({ text: 'Asked the SEC for filings.' });
+  });
+
+  test('the instructions tell the model how to flag a waiting tab', () => {
+    expect(SYSTEM).toContain('ASK:');
   });
 });
 
@@ -299,8 +313,8 @@ describe('watcher', () => {
       watched: (pane) => on.has(pane),
       tabs: () => [tab, other],
       read: async (pane) => (reads.push(pane), screen.get(pane)!),
-      summarise: async (to, news, soFar) => (asked.push(soFar ? [to.pane, news, 'so far'] : [to.pane, news]), news === 'dull' ? undefined : `summary of ${news}`),
-      post: (_tab, text) => void posted.push(text),
+      summarise: async (to, news, soFar) => (asked.push(soFar ? [to.pane, news, 'so far'] : [to.pane, news]), news === 'dull' ? undefined : { text: `summary of ${news}`, asks: news.includes('?') || undefined }),
+      post: (_tab, text, asks) => void posted.push(asks ? `ASK ${text}` : text),
       minNews: 3,
       problem: (_tab, error) => { throw error; },
     });
@@ -342,6 +356,15 @@ describe('watcher', () => {
     on.add(3);
     await look();
     expect(asked[1]).toEqual([3, 'start\nmore', 'so far']);
+  });
+
+  test('a summary that asks the owner something is posted as such', async () => {
+    const { on, screen, posted, look } = setup();
+    on.add(3);
+    await look();
+    screen.set(3, 'start\nwhich one?');
+    await look();
+    expect(posted).toEqual(['summary of start', 'ASK summary of which one?']);
   });
 
   test('an empty tab has no session to summarise', async () => {

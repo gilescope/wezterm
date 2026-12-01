@@ -68,6 +68,21 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(posts.posts[0].date, Date(timeIntervalSince1970: 1))
     }
 
+    func testATabWaitsOnMeWhileItsNewestPostAsks() throws {
+        let posts = try JSONDecoder().decode(PostList.self, from: Data("""
+        {"posts":[{"id":6,"pane":5,"tab":"c","text":"which?","at":0,"asks":true},
+                  {"id":5,"pane":4,"tab":"b","text":"ok","at":0,"mine":true},
+                  {"id":4,"pane":4,"tab":"b","text":"approve?","at":0,"asks":true},
+                  {"id":3,"pane":3,"tab":"a","text":"email?","at":0,"asks":true},
+                  {"id":2,"pane":3,"tab":"a","text":"built","at":0},
+                  {"id":1,"pane":5,"tab":"c","text":"old?","at":0,"asks":true}]}
+        """.utf8)).posts
+        XCTAssertEqual(posts.map(\.isAsk), [true, false, true, true, false, true])
+        // Pane 4 was answered from the phone; pane 5 shows only its newest question.
+        XCTAssertEqual(Post.waiting(posts).map(\.id), [6, 3])
+        XCTAssertEqual(Post.waiting([]), [])
+    }
+
     func testNewPostsMergeNewestFirstWithoutDuplicates() {
         func post(_ id: Int) -> Post { Post(id: id, pane: 1, tab: "t", text: "\(id)", at: 0, mine: nil) }
         let merged = Post.merge([post(3), post(1)], with: [post(4), post(3), post(2)])

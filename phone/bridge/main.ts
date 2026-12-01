@@ -141,8 +141,8 @@ async function serve() {
           90_000,
         ),
       ),
-    post: (tab, text) => {
-      posts.add({ pane: tab.pane, tab: tab.name, text, at: Date.now() });
+    post: (tab, text, asks) => {
+      posts.add({ pane: tab.pane, tab: tab.name, text, at: Date.now(), ...(asks && { asks }) });
       save();
     },
     minNews: MIN_NEWS,

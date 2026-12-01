@@ -46,7 +46,7 @@ struct FeedView: View {
         List {
             if feed.posts.isEmpty {
                 ContentUnavailableView("Nothing yet", systemImage: "text.bubble",
-                                       description: Text("A post appears when a main tab has news."))
+                                       description: Text("Nothing is read until you switch a tab on: open Tabs, pick one, and turn on Summarise."))
             }
             ForEach(feed.posts) { post in
                 NavigationLink(value: post.pane) { PostRow(post: post) }
@@ -77,12 +77,16 @@ struct TabsView: View {
                                 Text("Claude").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 2)
                                     .background(.orange.opacity(0.25), in: Capsule())
                             }
+                            if tab.watched {
+                                Image(systemName: "eye.fill").font(.caption).foregroundStyle(.tint)
+                                    .accessibilityLabel("Being summarised")
+                            }
                             Spacer()
                             if let latest = tab.latest {
                                 Text(Post.age(of: latest.date)).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
-                        Text(tab.latest?.text ?? "No news yet").font(.body).foregroundStyle(.secondary).lineLimit(2)
+                        Text(tab.latest?.text ?? (tab.watched ? "No news yet" : "Off: not read, nothing sent to Claude")).font(.body).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 .padding(.vertical, 6)
@@ -126,10 +130,29 @@ struct ThreadView: View {
                 if let last { proxy.scrollTo(last, anchor: .bottom) }
             }
         }
-        .safeAreaInset(edge: .top) { ProblemBar() }
+        .safeAreaInset(edge: .top) {
+            VStack(spacing: 0) {
+                ProblemBar()
+                if let tab { watchSwitch(tab) }
+            }
+        }
         .safeAreaInset(edge: .bottom) { composer }
         .navigationTitle(tab?.name ?? "Tab")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The opt-in: until this is on, the Mac does not read the tab and Claude sees none of it.
+    private func watchSwitch(_ tab: TabInfo) -> some View {
+        Toggle(isOn: Binding(get: { tab.watched }, set: { on in Task { await feed.watch(pane, on: on) } })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Summarise this tab").font(.headline)
+                Text(tab.watched ? "Its new text goes to Claude." : "Off: nothing is read or sent.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(.bar)
     }
 
     private var composer: some View {

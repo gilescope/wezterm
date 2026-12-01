@@ -6,6 +6,7 @@ import { type Deps, handle } from './routes';
 import { Posts } from './posts';
 import { parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
+import { watcher } from './watch';
 
 describe('mainTabs', () => {
   const file = [
@@ -143,7 +144,10 @@ describe('handle', () => {
     const sent: [number, string][] = [];
     const posts = new Posts();
     posts.add({ pane: 3, tab: 'gadget', text: 'built', at: 5 });
+    const watched = new Set<number>();
     const deps: Deps = {
+      watched: (pane) => watched.has(pane),
+      watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)),
       token,
       tabs: () => [{ pane: 3, name: 'gadget', cwd: '/g', claude: true }],
       posts,
@@ -166,7 +170,7 @@ describe('handle', () => {
     const { deps } = setup();
     const reply = await handle({ method: 'GET', path: '/v1/tabs', query: {}, auth }, deps);
     expect(reply.body).toEqual({
-      tabs: [{ pane: 3, name: 'gadget', cwd: '/g', claude: true, latest: { id: 1, pane: 3, tab: 'gadget', text: 'built', at: 5 } }],
+      tabs: [{ pane: 3, name: 'gadget', cwd: '/g', claude: true, watched: false, latest: { id: 1, pane: 3, tab: 'gadget', text: 'built', at: 5 } }],
     });
   });
 
@@ -203,8 +207,97 @@ describe('handle', () => {
     expect(sent).toEqual([]);
   });
 
+  test('a tab is opted in and out from the phone, one tab at a time', async () => {
+    const { deps } = setup();
+    const post = (pane: number, body: string, withAuth = true) =>
+      handle({ method: 'POST', path: `/v1/tabs/${pane}/watch`, query: {}, auth: withAuth ? auth : undefined, body }, deps);
+    expect((await post(3, '{"on":true}', false)).status).toBe(401);
+    for (const body of ['nope', '{}', '{"on":"yes"}', '{"on":1}']) expect((await post(3, body)).status).toBe(400);
+    expect((await post(8, '{"on":true}')).status).toBe(404); // not a main tab
+    expect(deps.watched(3)).toBe(false);
+    expect(deps.watched(8)).toBe(false);
+    expect(await post(3, '{"on":true}')).toEqual({ status: 200, body: { pane: 3, watched: true } });
+    expect(((await handle({ method: 'GET', path: '/v1/tabs', query: {}, auth }, deps)).body as any).tabs[0].watched).toBe(true);
+    expect(await post(3, '{"on":false}')).toEqual({ status: 200, body: { pane: 3, watched: false } });
+    expect(deps.watched(3)).toBe(false);
+  });
+
   test('unknown paths are 404', async () => {
     const { deps } = setup();
     expect((await handle({ method: 'GET', path: '/etc/passwd', query: {}, auth }, deps)).status).toBe(404);
+  });
+});
+
+describe('watcher', () => {
+  const tab = { pane: 3, name: 'gadget', cwd: '/g', claude: true };
+  const other = { pane: 4, name: 'private', cwd: '/p', claude: false };
+  const setup = () => {
+    const on = new Set<number>();
+    const screen = new Map([[3, 'start'], [4, 'start']]);
+    const reads: number[] = [];
+    const asked: [number, string][] = [];
+    const posted: string[] = [];
+    const look = watcher({
+      watched: (pane) => on.has(pane),
+      tabs: () => [tab, other],
+      read: async (pane) => (reads.push(pane), screen.get(pane)!),
+      summarise: async (to, news) => (asked.push([to.pane, news]), news === 'dull' ? undefined : `summary of ${news}`),
+      post: (_tab, text) => void posted.push(text),
+      minNews: 3,
+      problem: (_tab, error) => { throw error; },
+    });
+    return { on, screen, reads, asked, posted, look };
+  };
+
+  test('a tab that was not opted in is never read and never sent to Claude', async () => {
+    const { on, screen, reads, asked, look } = setup();
+    await look();
+    expect(reads).toEqual([]);
+    on.add(3);
+    await look();
+    screen.set(3, 'start\ntests pass');
+    screen.set(4, 'start\nsecret work');
+    await look();
+    expect(reads).toEqual([3, 3]);
+    expect(asked).toEqual([[3, 'tests pass']]);
+  });
+
+  test('the first look after opting in is a baseline; later news is summarised and posted', async () => {
+    const { on, screen, asked, posted, look } = setup();
+    on.add(3);
+    await look();
+    expect(asked).toEqual([]);
+    screen.set(3, 'start\ntests pass');
+    await look();
+    expect(posted).toEqual(['summary of tests pass']);
+  });
+
+  test('text that appeared while a tab was opted out is never sent after opting in again', async () => {
+    const { on, screen, asked, look } = setup();
+    on.add(3);
+    await look();
+    on.delete(3);
+    await look();
+    screen.set(3, 'start\nwritten while out');
+    on.add(3);
+    await look();
+    screen.set(3, 'start\nwritten while out\nwritten while in');
+    await look();
+    expect(asked).toEqual([[3, 'written while in']]);
+  });
+
+  test('news under the threshold waits and adds up; no summary means no post', async () => {
+    const { on, screen, asked, posted, look } = setup();
+    on.add(3);
+    await look();
+    screen.set(3, 'start\nab');
+    await look();
+    expect(asked).toEqual([]);
+    screen.set(3, 'start\nab\ncd');
+    await look();
+    expect(asked).toEqual([[3, 'ab\ncd']]);
+    screen.set(3, 'start\nab\ncd\ndull');
+    await look();
+    expect(posted).toEqual(['summary of ab\ncd']);
   });
 });

@@ -47,13 +47,16 @@ final class PinTests: XCTestCase {
 final class ModelTests: XCTestCase {
     func testTheBridgeRepliesDecode() throws {
         let tabs = try JSONDecoder().decode(TabList.self, from: Data("""
-        {"tabs":[{"pane":3,"name":"gadget","cwd":"/g","claude":true,
+        {"tabs":[{"pane":3,"name":"gadget","cwd":"/g","claude":true,"watched":true,
                   "latest":{"id":1,"pane":3,"tab":"gadget","text":"built","at":1796115375201}},
-                 {"pane":4,"name":"idle","cwd":"/i","claude":false}]}
+                 {"pane":4,"name":"idle","cwd":"/i","claude":false,"watched":false}]}
         """.utf8))
         XCTAssertEqual(tabs.tabs.map(\.name), ["gadget", "idle"])
         XCTAssertEqual(tabs.tabs[0].latest?.text, "built")
         XCTAssertNil(tabs.tabs[1].latest)
+        XCTAssertEqual(tabs.tabs.map(\.watched), [true, false])
+        let watch = try JSONDecoder().decode(Watching.self, from: Data(#"{"pane":3,"watched":true}"#.utf8))
+        XCTAssertTrue(watch.watched)
 
         let posts = try JSONDecoder().decode(PostList.self, from: Data("""
         {"posts":[{"id":2,"pane":3,"tab":"gadget","text":"hi","at":1000,"mine":true},

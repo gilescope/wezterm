@@ -7,12 +7,12 @@ import { X509Certificate, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { newText } from './delta';
 import { pairingLink } from './pairing';
 import { Posts } from './posts';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
+import { watcher } from './watch';
 
 const env = process.env;
 const STATE = env.TABFEED_STATE ?? join(homedir(), '.local/state/wezterm/phone');
@@ -91,6 +91,9 @@ async function serve() {
   const { token, cert, key } = await identity();
   const posts = existsSync(path('posts.json')) ? Posts.from(readFileSync(path('posts.json'), 'utf8')) : new Posts();
   const save = () => writePrivate('posts.json', posts.dump());
+  // Opt-in, per tab, from the phone. Kept in memory only: a restarted bridge reads nothing
+  // until asked again (pane numbers are also reused, so a saved choice could hit another tab).
+  const watched = new Set<number>();
 
   Bun.serve({
     hostname: BIND,
@@ -107,42 +110,35 @@ async function serve() {
           auth: request.headers.get('authorization'),
           body: request.method === 'POST' ? await request.text() : undefined,
         },
-        { token, tabs, posts, send, now: Date.now },
+        { token, tabs, posts, send, now: Date.now, watched: (pane) => watched.has(pane),
+          watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)) },
       ).catch((error) => ({ status: 502, body: { error: String(error?.message ?? error) } }));
       if (request.method === 'POST' && reply.status === 200) save();
       return Response.json(reply.body, { status: reply.status });
     },
   });
-  console.log(`tabfeed bridge on ${BIND}:${PORT}; looking at ${tabs().length} main tabs every ${EVERY_MS / 1000}s`);
+  console.log(`tabfeed bridge on ${BIND}:${PORT}; ${tabs().length} main tabs; none is read until the phone opts it in (looks every ${EVERY_MS / 1000}s)`);
 
-  // What each pane showed at the last look. The first look is only a baseline: starting the
-  // bridge should not post about everything already on screen.
-  const seen = new Map<number, string>();
-  const look = async () => {
-    for (const tab of tabs()) {
-      try {
-        const text = await run(wez('get-text', '--pane-id', String(tab.pane), '--start-line', '-200'));
-        const before = seen.get(tab.pane);
-        const news = before === undefined ? '' : newText(before, text);
-        if (before !== undefined && news.length < MIN_NEWS) continue; // keep the baseline: small news adds up
-        seen.set(tab.pane, text);
-        if (!news) continue;
-        const reply = await run(
+  const look = watcher({
+    watched: (pane) => watched.has(pane),
+    tabs,
+    read: (pane) => run(wez('get-text', '--pane-id', String(pane), '--start-line', '-200')),
+    summarise: async (tab, news) =>
+      parseVerdict(
+        await run(
           [CLAUDE, '-p', '--model', MODEL, '--tools', '', '--no-session-persistence', '--strict-mcp-config',
             '--setting-sources', '', '--system-prompt', SYSTEM],
           summaryPrompt({ tab: tab.name, claude: tab.claude, text: news }),
           90_000,
-        );
-        const summary = parseVerdict(reply);
-        if (summary) {
-          posts.add({ pane: tab.pane, tab: tab.name, text: summary, at: Date.now() });
-          save();
-        }
-      } catch (error) {
-        console.error(`tab ${tab.name} (pane ${tab.pane}): ${error instanceof Error ? error.message : error}`);
-      }
-    }
-  };
+        ),
+      ),
+    post: (tab, text) => {
+      posts.add({ pane: tab.pane, tab: tab.name, text, at: Date.now() });
+      save();
+    },
+    minNews: MIN_NEWS,
+    problem: (tab, error) => console.error(`tab ${tab.name} (pane ${tab.pane}): ${error instanceof Error ? error.message : error}`),
+  });
   for (;;) {
     await look();
     await Bun.sleep(EVERY_MS);

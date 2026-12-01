@@ -56,4 +56,9 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
         let body = try JSONEncoder().encode(["text": text])
         return (try await call("/v1/tabs/\(pane)/message", body: body) as Sent).post
     }
+
+    func watch(_ pane: Int, on: Bool) async throws -> Bool {
+        let body = try JSONEncoder().encode(["on": on])
+        return (try await call("/v1/tabs/\(pane)/watch", body: body) as Watching).watched
+    }
 }

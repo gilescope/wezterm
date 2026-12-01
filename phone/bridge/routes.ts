@@ -10,6 +10,9 @@ export type Deps = {
   posts: Posts;
   send: (pane: number, text: string) => Promise<void>;
   now: () => number;
+  /** Panes the phone opted in to being read and summarised. */
+  watched: (pane: number) => boolean;
+  watch: (pane: number, on: boolean) => void;
 };
 
 const MAX_MESSAGE = 4000;
@@ -24,7 +27,7 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
   const { method, path } = request;
 
   if (method === 'GET' && path === '/v1/tabs') {
-    const tabs = deps.tabs().map((tab) => ({ ...tab, latest: deps.posts.list({ pane: tab.pane })[0] }));
+    const tabs = deps.tabs().map((tab) => ({ ...tab, watched: deps.watched(tab.pane), latest: deps.posts.list({ pane: tab.pane })[0] }));
     return { status: 200, body: { tabs } };
   }
 
@@ -49,6 +52,21 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
     await deps.send(tab.pane, text);
     const post = deps.posts.add({ pane: tab.pane, tab: tab.name, text, at: deps.now(), mine: true });
     return { status: 200, body: { post } };
+  }
+
+  const watch = /^\/v1\/tabs\/(\d+)\/watch$/.exec(path);
+  if (method === 'POST' && watch) {
+    const tab = deps.tabs().find((candidate) => candidate.pane === Number(watch[1]));
+    if (!tab) return fail(404, 'no main tab with that pane');
+    let on: unknown;
+    try {
+      on = JSON.parse(request.body ?? '').on;
+    } catch {
+      return fail(400, 'body must be JSON: {"on": true}');
+    }
+    if (typeof on !== 'boolean') return fail(400, '"on" must be true or false');
+    deps.watch(tab.pane, on);
+    return { status: 200, body: { pane: tab.pane, watched: on } };
   }
 
   return fail(404, 'no such path');

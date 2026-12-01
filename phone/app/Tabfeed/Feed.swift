@@ -69,4 +69,15 @@ final class Feed {
             return false
         }
     }
+
+    func watch(_ pane: Int, on: Bool) async {
+        guard let client else { return }
+        do {
+            let watched = try await client.watch(pane, on: on)
+            if let index = tabs.firstIndex(where: { $0.pane == pane }) { tabs[index].watched = watched }
+            problem = nil
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Not changed: can't reach the Mac."
+        }
+    }
 }

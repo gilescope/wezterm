@@ -34,6 +34,8 @@ struct TabInfo: Codable, Identifiable, Equatable {
     var name: String
     var cwd: String
     var claude: Bool
+    /// Opted in: the Mac reads this tab and sends its new text to Claude for a summary.
+    var watched: Bool
     var latest: Post?
 
     var id: Int { pane }
@@ -41,5 +43,6 @@ struct TabInfo: Codable, Identifiable, Equatable {
 
 struct TabList: Codable { var tabs: [TabInfo] }
 struct PostList: Codable { var posts: [Post] }
+struct Watching: Codable { var pane: Int; var watched: Bool }
 struct Sent: Codable { var post: Post }
 struct Failure: Codable { var error: String }

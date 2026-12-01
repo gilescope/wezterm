@@ -11,6 +11,11 @@ Two parts:
 A tab that has stopped on a question for its owner is flagged "Needs you" and listed first,
 until it has news or is answered from the phone.
 
+The bridge also serves a **Summary page** per main tab, for a browser tab on the Mac
+(`bun phone/bridge/main.ts page-url PANE` prints its address). The top of the page is a
+banner: what the tab is for, from its checkout's entry in `~/git/<org>/stack.md`, then where
+it stands, the opt-in switch, and the history of posts.
+
 Home network only: the phone must be on the same wifi as the Mac.
 
 ## Run
@@ -42,15 +47,23 @@ The bridge can type into a terminal, so reaching it is as good as sitting at the
 * Text from a switched-on tab is sent to Claude to be summarised, with no tools and told to
   treat it as data. Posts are kept in `~/.local/state/wezterm/phone/posts.json` (mode 0600).
 
+* The Summary page is plain HTTP on `127.0.0.1` only, with its own token (carried after
+  the `#` of the link, so never sent to a server). It answers only to the address
+  `127.0.0.1:<port>`, and serves reading and the opt-in switch: not messages, not
+  reactions. Nothing a web page can reach is able to type into a terminal.
+* One bridge per Mac: a second `serve` exits at once. Started with `--parent-pid N` (as
+  wezterm does) it stops when that process has gone.
+
 ## Settings (environment, bridge)
 
-| Variable           | Default   | Meaning                                    |
-| ------------------ | --------- | ------------------------------------------ |
-| `TABFEED_EVERY`    | `120`     | Seconds between looks                      |
-| `TABFEED_MIN_NEWS` | `80`      | Characters of new text worth a summary     |
-| `TABFEED_MODEL`    | `haiku`   | Model `claude -p` is asked for             |
-| `TABFEED_PORT`     | `8443`    | Port                                       |
-| `TABFEED_BIND`     | `0.0.0.0` | Address to listen on                       |
+| Variable             | Default   | Meaning                                    |
+| -------------------- | --------- | ------------------------------------------ |
+| `TABFEED_EVERY`      | `120`     | Seconds between looks                      |
+| `TABFEED_MIN_NEWS`   | `80`      | Characters of new text worth a summary     |
+| `TABFEED_MODEL`      | `haiku`   | Model `claude -p` is asked for             |
+| `TABFEED_PORT`       | `8443`    | Port for the phone                         |
+| `TABFEED_BIND`       | `0.0.0.0` | Address the phone's port listens on        |
+| `TABFEED_LOCAL_PORT` | `8444`    | Port of the Summary page, on 127.0.0.1     |
 
 ## Tests
 

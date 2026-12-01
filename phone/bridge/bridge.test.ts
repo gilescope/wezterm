@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { tokenMatches } from './auth';
+import { contextOf, parseStack } from './context';
+import { type LocalDeps, type LocalRequest, handleLocal, pageUrl, parentPid } from './local';
 import { newText } from './delta';
 import { pairingLink } from './pairing';
 import { type Deps, handle } from './routes';
@@ -388,5 +390,148 @@ describe('watcher', () => {
     screen.set(3, 'start\nab\ncd\ndull');
     await look();
     expect(posted).toEqual(['summary of start', 'summary of ab\ncd']);
+  });
+});
+
+describe('stack context', () => {
+  const stack = [
+    '# THE STACK · acme',
+    '',
+    '## Active',
+    '',
+    '### phone-app',
+    '- ⌖ review · `~/git/acme/widget`',
+    '- **Why:** is a phone companion for the terminal',
+    '- Doing: bridge on the Mac',
+    '- Branch: `giles-phone-app`',
+    '- Ref: https://github.com/acme/widget/pull/18',
+    '- Started 2026-12-01 08:54 · touched 2026-12-01 14:28 · session 86bbed7a',
+    '- Log:',
+    '  - 09:02 review: built',
+    '',
+    '### older',
+    '- ⟳ running · `~/git/acme/widget`',
+    '- **Why:** unblocks something else',
+    '- Branch: `giles-older` (base `origin/main`)',
+    '',
+    '### elsewhere',
+    '- ⏸︎ idle · `~/git/acme/gadget2`',
+    '- **Why:** part of the gadget effort',
+    '- Branch: `main`',
+  ].join('\n');
+
+  test('entries carry status, checkout, why, doing, branch and ref', () => {
+    expect(parseStack(stack)).toEqual([
+      { name: 'phone-app', status: 'review', path: '~/git/acme/widget', why: 'is a phone companion for the terminal',
+        doing: 'bridge on the Mac', branch: 'giles-phone-app', ref: 'https://github.com/acme/widget/pull/18' },
+      { name: 'older', status: 'running', path: '~/git/acme/widget', why: 'unblocks something else', branch: 'giles-older' },
+      { name: 'elsewhere', status: 'idle', path: '~/git/acme/gadget2', why: 'part of the gadget effort', branch: 'main' },
+    ]);
+    expect(parseStack('')).toEqual([]);
+    expect(parseStack('### broken\n- no status line\n')).toEqual([]);
+  });
+
+  const io = (branch: string | undefined, top = '/Users/me/git/acme/widget') => ({
+    home: '/Users/me',
+    toplevel: async () => top,
+    branch: async () => branch,
+    stacks: async () => [stack],
+  });
+  const tab = { pane: 3, name: 'docs', cwd: '/Users/me/git/acme/widget/docs', claude: true };
+
+  test('a tab gets the entry for its checkout and branch', async () => {
+    expect(await contextOf(tab, io('giles-older'))).toEqual({
+      cwd: '~/git/acme/widget/docs', branch: 'giles-older', name: 'older', status: 'running', why: 'unblocks something else',
+    });
+    expect((await contextOf(tab, io('giles-phone-app'))).ref).toBe('https://github.com/acme/widget/pull/18');
+  });
+
+  test('no entry for this branch: directory and branch alone, never another branch\'s purpose', async () => {
+    expect(await contextOf(tab, io('giles-new'))).toEqual({ cwd: '~/git/acme/widget/docs', branch: 'giles-new' });
+  });
+
+  test('not a git checkout: just the directory', async () => {
+    expect(await contextOf({ ...tab, cwd: '/tmp/x' }, { ...io(undefined), toplevel: async () => undefined })).toEqual({ cwd: '/tmp/x' });
+  });
+});
+
+describe('local page listener', () => {
+  const token = 'L'.repeat(43);
+  const auth = `Bearer ${token}`;
+  const host = '127.0.0.1:8444';
+  const setup = () => {
+    const sent: [number, string][] = [];
+    const watched = new Set<number>();
+    const posts = new Posts();
+    posts.add({ pane: 3, tab: 'gadget', text: 'built', at: 5 });
+    const deps: LocalDeps = {
+      port: 8444,
+      page: '<!doctype html><title>Summary</title>',
+      context: async (tab) => ({ cwd: tab.cwd, why: 'because' }),
+      api: {
+        token,
+        tabs: () => [{ pane: 3, name: 'gadget', cwd: '/g', claude: true }],
+        posts,
+        send: async (pane, text) => void sent.push([pane, text]),
+        now: () => 99,
+        watched: (pane) => watched.has(pane),
+        watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)),
+      },
+    };
+    return { deps, sent, watched };
+  };
+  const get = (deps: LocalDeps, path: string, extra: Partial<LocalRequest> = {}) =>
+    handleLocal({ method: 'GET', path, query: {}, host, auth, ...extra }, deps);
+
+  test('the page is served to this machine without a token; it holds no data', async () => {
+    const { deps } = setup();
+    expect(await get(deps, '/tab/3', { auth: undefined })).toEqual({ status: 200, html: deps.page });
+    expect((await get(deps, '/tab/x')).status).toBe(404);
+  });
+
+  test('a request addressed to any other host name is refused, page included', async () => {
+    const { deps } = setup();
+    for (const other of ['evil.example:8444', 'localhost:8444', '127.0.0.1:9999', '127.0.0.1', undefined])
+      for (const path of ['/tab/3', '/v1/tabs']) expect((await get(deps, path, { host: other })).status).toBe(403);
+  });
+
+  test('data needs the local token', async () => {
+    const { deps } = setup();
+    for (const path of ['/v1/tabs', '/v1/posts', '/v1/tabs/3/context'])
+      expect((await get(deps, path, { auth: undefined })).status).toBe(401);
+    expect(((await get(deps, '/v1/tabs')).body as any).tabs[0].name).toBe('gadget');
+    expect(((await get(deps, '/v1/posts', { query: { pane: '3' } })).body as any).posts.length).toBe(1);
+  });
+
+  test('a tab can be opted in from the page', async () => {
+    const { deps, watched } = setup();
+    const reply = await handleLocal({ method: 'POST', path: '/v1/tabs/3/watch', query: {}, host, auth, body: '{"on":true}' }, deps);
+    expect(reply.status).toBe(200);
+    expect(watched.has(3)).toBe(true);
+  });
+
+  test('nothing here can type into a terminal: message and react are not served', async () => {
+    const { deps, sent } = setup();
+    for (const [path, body] of [['/v1/tabs/3/message', '{"text":"rm -rf"}'], ['/v1/posts/1/react', '{"emoji":"👍"}']])
+      expect((await handleLocal({ method: 'POST', path, query: {}, host, auth, body }, deps)).status).toBe(404);
+    expect(sent).toEqual([]);
+  });
+
+  test('the context of a main tab; none for a pane that is not one', async () => {
+    const { deps } = setup();
+    expect(await get(deps, '/v1/tabs/3/context')).toEqual({ status: 200, body: { cwd: '/g', why: 'because' } });
+    expect((await get(deps, '/v1/tabs/8/context')).status).toBe(404);
+  });
+
+  test('the page link carries the token after the #, where it is never sent to a server', () => {
+    expect(pageUrl(8444, 3, token)).toBe(`http://127.0.0.1:8444/tab/3#k=${token}`);
+  });
+});
+
+describe('serve options', () => {
+  test('--parent-pid names the process whose exit stops the bridge', () => {
+    expect(parentPid(['serve', '--parent-pid', '4242'])).toBe(4242);
+    for (const args of [['serve'], ['serve', '--parent-pid'], ['serve', '--parent-pid', 'x'], ['serve', '--parent-pid', '0'], ['serve', '--parent-pid', '1']])
+      expect(parentPid(args)).toBeUndefined();
   });
 });

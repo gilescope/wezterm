@@ -3,10 +3,13 @@
 // tab has news, and serves the feed (and a way to type into a tab) to the phone.
 //   bun main.ts serve   run the bridge
 //   bun main.ts pair    show the QR code the phone scans
+//   bun main.ts page-url PANE   the Summary page of a main tab, for a browser tab on this Mac
 import { X509Certificate, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { type Context, contextOf } from './context';
+import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
 import { Posts } from './posts';
 import { handle } from './routes';
@@ -19,6 +22,7 @@ const STATE = env.TABFEED_STATE ?? join(homedir(), '.local/state/wezterm/phone')
 const TABS_FILE = env.TABFEED_TABS ?? join(homedir(), '.local/state/wezterm/window0-tabs.txt');
 const PORT = Number(env.TABFEED_PORT ?? 8443);
 const BIND = env.TABFEED_BIND ?? '0.0.0.0';
+const LOCAL_PORT = Number(env.TABFEED_LOCAL_PORT ?? 8444); // the Summary page, this Mac only
 const EVERY_MS = Number(env.TABFEED_EVERY ?? 120) * 1000;
 const MIN_NEWS = Number(env.TABFEED_MIN_NEWS ?? 80); // characters; less is a prompt or a spinner
 const MODEL = env.TABFEED_MODEL ?? 'haiku';
@@ -46,7 +50,7 @@ async function run(cmd: string[], input?: string, timeoutMs = 15_000): Promise<s
 async function identity() {
   mkdirSync(STATE, { recursive: true, mode: 0o700 });
   chmodSync(STATE, 0o700);
-  if (!existsSync(path('token'))) writePrivate('token', randomBytes(32).toString('base64url'));
+  for (const name of ['token', 'local-token']) if (!existsSync(path(name))) writePrivate(name, randomBytes(32).toString('base64url'));
   if (!existsSync(path('cert.pem')) || !existsSync(path('key.pem'))) {
     await run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
       '-days', '3650', '-subj', '/CN=tabfeed', '-keyout', path('key.pem'), '-out', path('cert.pem')]);
@@ -54,7 +58,8 @@ async function identity() {
   }
   const cert = readFileSync(path('cert.pem'), 'utf8');
   const pin = new X509Certificate(cert).fingerprint256.replaceAll(':', '').toLowerCase();
-  return { token: readFileSync(path('token'), 'utf8').trim(), cert, key: readFileSync(path('key.pem'), 'utf8'), pin };
+  const localToken = readFileSync(path('local-token'), 'utf8').trim();
+  return { token: readFileSync(path('token'), 'utf8').trim(), localToken, cert, key: readFileSync(path('key.pem'), 'utf8'), pin };
 }
 
 const tabs = (): Tab[] => {
@@ -87,8 +92,28 @@ async function pair() {
   console.log(`\nNo camera? Paste this into the app instead:\n${link}`);
 }
 
+/** What a tab is for, from its checkout's entry in a stack file. Looked up at most twice a minute. */
+const contexts = new Map<number, { at: number; cwd: string; context: Context }>();
+async function context(tab: Tab): Promise<Context> {
+  const cached = contexts.get(tab.pane);
+  if (cached && cached.cwd === tab.cwd && Date.now() - cached.at < 30_000) return cached.context;
+  const git = (...args: string[]) => run(['git', '-C', tab.cwd, ...args]).then((out) => out.trim() || undefined, () => undefined);
+  const root = join(homedir(), 'git');
+  const found = await contextOf(tab, {
+    home: homedir(),
+    toplevel: () => git('rev-parse', '--show-toplevel'),
+    branch: () => git('branch', '--show-current'),
+    stacks: async () =>
+      (existsSync(root) ? readdirSync(root) : []).map((org) => join(root, org, 'stack.md')).filter((file) => existsSync(file))
+        .map((file) => readFileSync(file, 'utf8')),
+  });
+  contexts.set(tab.pane, { at: Date.now(), cwd: tab.cwd, context: found });
+  return found;
+}
+
 async function serve() {
-  const { token, cert, key } = await identity();
+  const { token, localToken, cert, key } = await identity();
+  const parent = parentPid(process.argv.slice(2));
   const posts = existsSync(path('posts.json')) ? Posts.from(readFileSync(path('posts.json'), 'utf8')) : new Posts();
   const save = () => writePrivate('posts.json', posts.dump());
   // Opt-in, per tab, from the phone. Kept in memory only: a restarted bridge reads nothing
@@ -99,33 +124,75 @@ async function serve() {
   let again = false;
   let wake = () => {};
 
-  Bun.serve({
-    hostname: BIND,
-    port: PORT,
-    tls: { cert, key },
-    maxRequestBodySize: 16 * 1024,
-    async fetch(request) {
-      const url = new URL(request.url);
-      const reply = await handle(
-        {
-          method: request.method,
-          path: url.pathname,
-          query: Object.fromEntries(url.searchParams),
-          auth: request.headers.get('authorization'),
-          body: request.method === 'POST' ? await request.text() : undefined,
-        },
-        { token, tabs, posts, send, now: Date.now, watched: (pane) => watched.has(pane),
-          watch: (pane, on) => {
-            if (on) watched.add(pane);
-            else watched.delete(pane);
-            again = true;
-            wake();
-          } },
-      ).catch((error) => ({ status: 502, body: { error: String(error?.message ?? error) } }));
-      if (request.method === 'POST' && reply.status === 200) save();
-      return Response.json(reply.body, { status: reply.status });
+  const api = {
+    token, tabs, posts, send, now: Date.now,
+    watched: (pane: number) => watched.has(pane),
+    watch: (pane: number, on: boolean) => {
+      if (on) watched.add(pane);
+      else watched.delete(pane);
+      again = true;
+      wake();
     },
-  });
+  };
+  const asked = async (request: Request) => {
+    const url = new URL(request.url);
+    return {
+      method: request.method,
+      path: url.pathname,
+      query: Object.fromEntries(url.searchParams),
+      host: request.headers.get('host'),
+      auth: request.headers.get('authorization'),
+      body: request.method === 'POST' ? await request.text() : undefined,
+    };
+  };
+  const failed = (error: unknown) => ({ status: 502, body: { error: String((error as Error)?.message ?? error) } });
+  try {
+    Bun.serve({
+      hostname: BIND,
+      port: PORT,
+      tls: { cert, key },
+      maxRequestBodySize: 16 * 1024,
+      async fetch(request) {
+        const reply = await handle(await asked(request), api).catch(failed);
+        if (request.method === 'POST' && reply.status === 200) save();
+        return Response.json(reply.body, { status: reply.status });
+      },
+    });
+    // Plain HTTP, and only on this Mac: a browser tab here cannot be made to trust the
+    // bridge's own certificate. See local.ts for what it will and will not serve.
+    Bun.serve({
+      hostname: '127.0.0.1',
+      port: LOCAL_PORT,
+      maxRequestBodySize: 1024,
+      async fetch(request) {
+        const page = readFileSync(join(import.meta.dir, 'page.html'), 'utf8');
+        const reply = await handleLocal(await asked(request), { port: LOCAL_PORT, page, context, api: { ...api, token: localToken } }).catch(failed);
+        const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+        if ('html' in reply) {
+          const policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";
+          return new Response(reply.html, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy } });
+        }
+        return Response.json(reply.body, { status: reply.status, headers });
+      },
+    });
+  } catch (error) {
+    // One bridge per Mac: a second wezterm window, a config reload or a hand-started one bows out.
+    if ((error as { code?: string })?.code === 'EADDRINUSE') {
+      console.log('tabfeed bridge: already running; leaving it to that one');
+      process.exit(0);
+    }
+    throw error;
+  }
+  if (parent) {
+    // Started by wezterm: stop listening on the network when wezterm has gone.
+    setInterval(() => {
+      try {
+        process.kill(parent, 0);
+      } catch {
+        process.exit(0);
+      }
+    }, 3000);
+  }
   console.log(`tabfeed bridge on ${BIND}:${PORT}; ${tabs().length} main tabs; none is read until the phone opts it in, then its session so far is summarised (looks every ${EVERY_MS / 1000}s)`);
 
   const look = watcher({
@@ -158,7 +225,8 @@ async function serve() {
 const command = process.argv[2] ?? 'serve';
 if (command === 'serve') await serve();
 else if (command === 'pair') await pair();
+else if (command === 'page-url' && /^\d+$/.test(process.argv[3] ?? '')) console.log(pageUrl(LOCAL_PORT, Number(process.argv[3]), (await identity()).localToken));
 else {
-  console.error(`unknown command "${command}": expected serve or pair`);
+  console.error(`unknown command "${command}": expected serve, pair or page-url PANE`);
   process.exit(2);
 }

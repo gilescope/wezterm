@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Summary</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7; --ink: #1c1b19; --dim: #6b675f; --line: #dedad2; --card: #ffffff;
+    --accent: #1a7fc1; --ask: #b45f00; --ask-bg: #fff1dc; --mine: #1a7fc1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14161a; --ink: #e9e6df; --dim: #9a968d; --line: #2c3037; --card: #1c1f25;
+            --accent: #58b0ea; --ask: #ffb000; --ask-bg: #33270c; --mine: #2a6f9f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 18px/1.5 -apple-system, "Helvetica Neue", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 24px 64px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 6px; text-wrap: balance; }
+  .place { color: var(--dim); font: 15px/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  .chip { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 14px; font-weight: 600;
+          border: 1px solid var(--line); color: var(--dim); margin-left: 8px; vertical-align: middle; }
+  .why { font-size: 22px; line-height: 1.4; margin: 18px 0 4px; text-wrap: pretty; }
+  .doing { color: var(--dim); margin: 0; }
+  a { color: var(--accent); }
+  section { margin-top: 28px; }
+  h2 { font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  .now { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; font-size: 22px; line-height: 1.4; }
+  .now.ask { background: var(--ask-bg); border-color: var(--ask); }
+  .tag { display: inline-block; background: var(--ask); color: #fff; border-radius: 999px; padding: 1px 12px;
+         font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+  .switch { display: flex; align-items: center; gap: 14px; background: var(--card); border: 1px solid var(--line);
+            border-radius: 14px; padding: 14px 18px; }
+  .switch p { margin: 0; } .switch .sub { color: var(--dim); font-size: 15px; }
+  button.toggle { margin-left: auto; width: 62px; height: 34px; border-radius: 999px; border: 1px solid var(--line);
+                  background: var(--line); position: relative; cursor: pointer; flex: none; }
+  button.toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%;
+                         background: #fff; transition: left .15s; }
+  button.toggle[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+  button.toggle[aria-checked="true"]::after { left: 31px; }
+  button.toggle:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 64px 1fr; gap: 12px; }
+  li time { color: var(--dim); font-size: 15px; font-variant-numeric: tabular-nums; padding-top: 2px; }
+  li.mine p { color: var(--dim); } li.mine p::before { content: "You: "; font-weight: 600; }
+  li p { margin: 0; overflow-wrap: anywhere; }
+  .react { margin-left: 8px; }
+  .problem { background: var(--ask-bg); border: 1px solid var(--ask); border-radius: 10px; padding: 10px 14px; margin-bottom: 18px; }
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { button.toggle::after { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <p class="problem" id="problem" hidden></p>
+  <header>
+    <h1><span id="name">Summary</span><span class="chip" id="status" hidden></span></h1>
+    <div class="place" id="place"></div>
+    <p class="why" id="why" hidden></p>
+    <p class="doing" id="doing" hidden></p>
+    <p id="ref" hidden></p>
+  </header>
+
+  <section id="now-section" hidden>
+    <h2 id="now-title">Where it stands</h2>
+    <div class="now" id="now"></div>
+  </section>
+
+  <section>
+    <div class="switch">
+      <div>
+        <p><strong>Summarise this tab</strong></p>
+        <p class="sub" id="switch-sub">Off: nothing is read or sent.</p>
+      </div>
+      <button class="toggle" id="toggle" role="switch" aria-checked="false" aria-label="Summarise this tab"></button>
+    </div>
+  </section>
+
+  <section id="history-section" hidden>
+    <h2>History</h2>
+    <ol id="history"></ol>
+  </section>
+</main>
+<script>
+(() => {
+  const pane = Number(location.pathname.split('/').pop());
+  const token = new URLSearchParams(location.hash.slice(1)).get('k') ?? '';
+  const $ = (id) => document.getElementById(id);
+  const show = (id, text) => { const el = $(id); el.hidden = !text; if (text) el.textContent = text; return el; };
+
+  async function call(path, body) {
+    const reply = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${token}`, ...(body && { 'Content-Type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+    });
+    if (!reply.ok) throw new Error(reply.status === 401 ? 'This tab’s link is out of date. Close the Summary tab; it is made afresh.' : `The bridge said ${reply.status}.`);
+    return reply.json();
+  }
+
+  const age = (at) => {
+    const s = Math.floor((Date.now() - at) / 1000);
+    return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+  };
+
+  let watched = false;
+  function drawSwitch() {
+    $('toggle').setAttribute('aria-checked', String(watched));
+    $('switch-sub').textContent = watched ? 'Its text goes to Claude.' : 'Off: nothing is read or sent.';
+  }
+  $('toggle').addEventListener('click', async () => {
+    try {
+      watched = (await call(`/v1/tabs/${pane}/watch`, { on: !watched })).watched;
+      drawSwitch();
+      setTimeout(refresh, 4000); // the catch-up post takes a few seconds
+    } catch (error) { show('problem', error.message); }
+  });
+
+  let context;
+  async function refresh() {
+    try {
+      const [{ tabs }, { posts }] = await Promise.all([call('/v1/tabs'), call(`/v1/posts?pane=${pane}`)]);
+      context ??= await call(`/v1/tabs/${pane}/context`);
+      const tab = tabs.find((t) => t.pane === pane);
+      if (!tab) throw new Error('This is no longer a main tab.');
+      show('problem', '');
+      document.title = `Summary · ${tab.name}`;
+      show('name', context.name ?? tab.name);
+      show('status', context.status);
+      show('place', [context.cwd, context.branch].filter(Boolean).join('  ·  '));
+      show('why', context.why);
+      show('doing', context.doing);
+      const ref = $('ref');
+      ref.hidden = !context.ref;
+      if (context.ref) {
+        const link = document.createElement('a');
+        link.href = context.ref; link.textContent = context.ref; link.rel = 'noreferrer';
+        ref.replaceChildren(link);
+      }
+      watched = tab.watched;
+      drawSwitch();
+
+      const latest = posts[0];
+      $('now-section').hidden = !latest;
+      if (latest) {
+        const now = $('now');
+        now.className = latest.asks ? 'now ask' : 'now';
+        $('now-title').textContent = latest.asks ? 'Waiting on you' : `Where it stands · ${age(latest.at)}`;
+        now.replaceChildren();
+        if (latest.asks) { const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = 'Needs you'; now.append(tag); }
+        const text = document.createElement('div'); text.textContent = latest.text; now.append(text);
+      }
+      $('history-section').hidden = posts.length < 2;
+      $('history').replaceChildren(...posts.slice(1).map((post) => {
+        const item = document.createElement('li');
+        if (post.mine) item.className = 'mine';
+        const time = document.createElement('time'); time.textContent = age(post.at);
+        const text = document.createElement('p'); text.textContent = post.text;
+        if (post.reaction) { const r = document.createElement('span'); r.className = 'react'; r.textContent = post.reaction; text.append(r); }
+        item.append(time, text);
+        return item;
+      }));
+    } catch (error) {
+      show('problem', error instanceof TypeError ? 'The bridge is not running. It starts with wezterm; retrying.' : error.message);
+    }
+  }
+  refresh();
+  setInterval(refresh, 5000);
+  setInterval(() => { context = undefined; }, 60000); // the banner follows a branch switch
+})();
+</script>
+</body>
+</html>

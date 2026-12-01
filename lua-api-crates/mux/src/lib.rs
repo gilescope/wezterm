@@ -273,6 +273,10 @@ struct SpawnTab {
     /// Nest the new tab under this root tab (its id).
     #[dynamic(default)]
     parent_tab_id: Option<TabId>,
+    /// With `parent_tab_id`: make the new tab the root's first child
+    /// rather than its last.
+    #[dynamic(default)]
+    first_child: bool,
 }
 impl_lua_conversion_dynamic!(SpawnTab);
 
@@ -312,7 +316,7 @@ impl SpawnTab {
 
         if let Some(parent) = self.parent_tab_id {
             if let Some(mut window) = mux.get_window_mut(window_id) {
-                window.attach_tab_to_parent(tab.tab_id(), parent);
+                window.attach_tab_to_parent_at(tab.tab_id(), parent, self.first_child);
             }
         }
 

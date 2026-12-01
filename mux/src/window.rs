@@ -159,6 +159,17 @@ impl Window {
     /// parent's block. Returns its new index. A tab cannot nest under a
     /// child (one level only) or under itself.
     pub fn attach_tab_to_parent(&mut self, tab_id: TabId, parent_id: TabId) -> Option<usize> {
+        self.attach_tab_to_parent_at(tab_id, parent_id, false)
+    }
+
+    /// As [`Self::attach_tab_to_parent`], but with `first` the tab becomes
+    /// the root's first child instead of its last.
+    pub fn attach_tab_to_parent_at(
+        &mut self,
+        tab_id: TabId,
+        parent_id: TabId,
+        first: bool,
+    ) -> Option<usize> {
         let idx = self.get_tab_idx_for_id(tab_id)?;
         let parent_idx = self.get_tab_idx_for_id(parent_id)?;
         if tab_id == parent_id || self.root_idx_of(parent_idx) != parent_idx {
@@ -168,7 +179,8 @@ impl Window {
         let tab = self.tabs.remove(idx);
         tab.set_parent(Some(parent_id));
         let parent_idx = self.get_tab_idx_for_id(parent_id)?;
-        let dest = self.children_of(parent_idx).end;
+        let children = self.children_of(parent_idx);
+        let dest = if first { children.start } else { children.end };
         self.tabs.insert(dest, tab);
         self.fixup_active_tab_after_removal(active);
         Some(dest)
@@ -604,6 +616,50 @@ mod test {
         let t3 = tab();
         w.push_tab(&t3);
         assert_eq!(ids(&w)[4], t3.tab_id());
+    }
+
+    /// A child can be attached as its root's first child, ahead of the others.
+    #[test]
+    fn a_child_can_be_attached_first() {
+        let (mut w, t) = window_with(2);
+        let (c1, c2, first) = (tab(), tab(), tab());
+        for c in [&c1, &c2, &first] {
+            w.push_tab(c);
+        }
+        w.attach_tab_to_parent(c1.tab_id(), t[0].tab_id());
+        w.attach_tab_to_parent(c2.tab_id(), t[0].tab_id());
+        assert_eq!(
+            w.attach_tab_to_parent_at(first.tab_id(), t[0].tab_id(), true),
+            Some(1)
+        );
+        assert_eq!(
+            ids(&w),
+            vec![
+                t[0].tab_id(),
+                first.tab_id(),
+                c1.tab_id(),
+                c2.tab_id(),
+                t[1].tab_id()
+            ]
+        );
+        assert_eq!(first.get_parent(), Some(t[0].tab_id()));
+        // Already a child of that root: it still moves to the front.
+        assert_eq!(
+            w.attach_tab_to_parent_at(c2.tab_id(), t[0].tab_id(), true),
+            Some(1)
+        );
+        assert_eq!(ids(&w)[1..4], [c2.tab_id(), first.tab_id(), c1.tab_id()]);
+        // Under a root with no children yet, first and last are the same place.
+        let only = tab();
+        w.push_tab(&only);
+        let dest = w.attach_tab_to_parent_at(only.tab_id(), t[1].tab_id(), true);
+        assert_eq!(dest, Some(5));
+        assert_eq!(w.children_of(4), 5..6);
+        // Not under a child, as for the plain attach.
+        assert_eq!(
+            w.attach_tab_to_parent_at(only.tab_id(), c1.tab_id(), true),
+            None
+        );
     }
 
     /// Removing a root promotes its children to roots, in place.

@@ -28,8 +28,9 @@ The bridge can type into a terminal, so reaching it is as good as sitting at the
 * Every request needs the token from the QR code. The code is the key: don't show it on a
   shared screen. Deleting `~/.local/state/wezterm/phone/token` and pairing again revokes it.
 * Messages go only to main tabs, at most 4000 characters, and never hold control characters.
-* A reaction (👍 👎 ❤️) on a post is typed into that post's tab, then Enter, for Claude to
-  read. Only those three, and only where Claude is running: in a shell it would be a command.
+* A reaction (👍 👎 ❤️, by long-pressing a post) is typed into that post's tab, then Enter,
+  for Claude to read. Only those three, and only where Claude is running: in a shell it
+  would be a command.
 * Tabs are opt-in: a tab is not read, and none of its text reaches Claude, until its
   "Summarise this tab" switch is turned on in the app. Switching on sends the end of the
   session so far (the last 200 lines, at most 8000 characters) for a catch-up post, then

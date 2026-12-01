@@ -19,35 +19,39 @@ struct Badge: View {
     }
 }
 
-/// Thumbs up, thumbs down, heart: tapping one types it into the post's tab for Claude.
-struct ReactionBar: View {
+/// Long-press a post to react, as in a messaging app: the choice is typed into the post's
+/// tab for Claude, and stays on the post as a small badge.
+struct Reactable: ViewModifier {
     @Environment(Feed.self) private var feed
     let post: Post
-    @State private var sending = false
 
-    var body: some View {
+    func body(content: Content) -> some View {
         if feed.canReact(to: post) {
-            HStack(spacing: 10) {
+            content.contextMenu {
                 ForEach(Post.reactions, id: \.self) { emoji in
-                    Button {
-                        sending = true
-                        Task {
-                            await feed.react(emoji, to: post)
-                            sending = false
-                        }
-                    } label: {
-                        Text(emoji).font(.title3)
-                            .frame(minWidth: 44, minHeight: 36)
-                            .background(post.reaction == emoji ? AnyShapeStyle(.tint.opacity(0.3)) : AnyShapeStyle(.quaternary.opacity(0.5)),
-                                        in: Capsule())
-                            .opacity(post.reaction == nil || post.reaction == emoji ? 1 : 0.45)
+                    Button("\(emoji)  \(Self.names[emoji] ?? "")") {
+                        Task { await feed.react(emoji, to: post) }
                     }
-                    .accessibilityLabel(["👍": "Thumbs up", "👎": "Thumbs down", "❤️": "Heart"][emoji] ?? emoji)
                 }
             }
-            // Borderless: inside a list row each button takes its own tap, not the row's.
-            .buttonStyle(.borderless)
-            .disabled(sending)
+        } else {
+            content
+        }
+    }
+
+    static let names = ["👍": "Thumbs up", "👎": "Thumbs down", "❤️": "Heart"]
+}
+
+/// The reaction already given to a post, if any.
+struct ReactionBadge: View {
+    let post: Post
+
+    var body: some View {
+        if let reaction = post.reaction {
+            Text(reaction).font(.body)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(.quaternary, in: Capsule())
+                .accessibilityLabel("You reacted \(Reactable.names[reaction] ?? reaction)")
         }
     }
 }
@@ -66,10 +70,11 @@ struct PostRow: View {
                     Text(Post.age(of: post.date)).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text(post.text).font(.title3)
-                ReactionBar(post: post).padding(.top, 4)
+                ReactionBadge(post: post)
             }
         }
         .padding(.vertical, 6)
+        .modifier(Reactable(post: post))
     }
 }
 
@@ -226,7 +231,9 @@ struct Bubble: View {
                 .padding(.vertical, 10)
                 .foregroundStyle(post.isMine ? .white : .primary)
                 .background(post.isMine ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: RoundedRectangle(cornerRadius: 18))
-            ReactionBar(post: post)
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
+                .modifier(Reactable(post: post))
+            ReactionBadge(post: post)
             Text(Post.age(of: post.date)).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: post.isMine ? .trailing : .leading)

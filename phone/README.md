@@ -16,6 +16,10 @@ The bridge also serves a **Summary page** per main tab, for a browser tab on the
 banner: what the tab is for, from its checkout's entry in `~/git/<org>/stack.md`, then where
 it stands, the opt-in switch, and the history of posts.
 
+`wezterm/tabfeed.lua` is for the wezterm config: it starts the bridge with wezterm (asking
+again each minute, so a crashed or updated bridge comes back) and gives the address of
+each tab's Summary page.
+
 Home network only: the phone must be on the same wifi as the Mac.
 
 ## Run

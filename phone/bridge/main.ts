@@ -178,7 +178,8 @@ async function serve() {
   } catch (error) {
     // One bridge per Mac: a second wezterm window, a config reload or a hand-started one bows out.
     if ((error as { code?: string })?.code === 'EADDRINUSE') {
-      console.log('tabfeed bridge: already running; leaving it to that one');
+      // Said only to a person: wezterm asks every minute, and its log should not fill with this.
+      if (process.stdout.isTTY) console.log('tabfeed bridge: already running; leaving it to that one');
       process.exit(0);
     }
     throw error;

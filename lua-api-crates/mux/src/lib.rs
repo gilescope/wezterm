@@ -273,6 +273,14 @@ struct SpawnTab {
     /// Nest the new tab under this root tab (its id).
     #[dynamic(default)]
     parent_tab_id: Option<TabId>,
+    /// With `parent_tab_id`: make the new tab the root's first child
+    /// rather than its last.
+    #[dynamic(default)]
+    first_child: bool,
+    /// Leave the focus where it is: the new tab is not shown, and tab
+    /// history is as it was.
+    #[dynamic(default)]
+    background: bool,
 }
 impl_lua_conversion_dynamic!(SpawnTab);
 
@@ -294,6 +302,10 @@ impl SpawnTab {
                 .and_then(|tab| tab.get_active_pane().map(|pane| pane.pane_id()));
         };
 
+        let focus = match self.background {
+            true => mux.get_window(window.0).map(|window| window.focus_state()),
+            false => None,
+        };
         let (cmd_builder, cwd) = self.cmd_builder.to_command_builder();
 
         let (tab, pane, window_id) = mux
@@ -312,7 +324,12 @@ impl SpawnTab {
 
         if let Some(parent) = self.parent_tab_id {
             if let Some(mut window) = mux.get_window_mut(window_id) {
-                window.attach_tab_to_parent(tab.tab_id(), parent);
+                window.attach_tab_to_parent_at(tab.tab_id(), parent, self.first_child);
+            }
+        }
+        if let Some(focus) = focus {
+            if let Some(mut window) = mux.get_window_mut(window_id) {
+                window.restore_focus(focus);
             }
         }
 

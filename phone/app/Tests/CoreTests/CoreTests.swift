@@ -1,0 +1,100 @@
+import XCTest
+@testable import TabfeedCore
+
+final class PairingTests: XCTestCase {
+    let pin = String(repeating: "ab", count: 32)
+
+    func testAScannedLinkBecomesAPairing() throws {
+        let pairing = try XCTUnwrap(Pairing(link: "tabfeed://pair?host=mac.local&port=8443&token=t-_1&pin=\(pin)"))
+        XCTAssertEqual(pairing, Pairing(host: "mac.local", port: 8443, token: "t-_1", pin: pin))
+        XCTAssertEqual(pairing.url(path: "/v1/tabs")?.absoluteString, "https://mac.local:8443/v1/tabs")
+    }
+
+    func testSurroundingSpaceFromAPasteIsIgnored() {
+        XCTAssertNotNil(Pairing(link: "  tabfeed://pair?host=h&port=1&token=t&pin=\(pin)\n"))
+    }
+
+    func testAnythingElseIsRefused() {
+        for link in [
+            "", "https://pair?host=h&port=1&token=t&pin=\(pin)", "tabfeed://pair?host=h&port=1&token=t",
+            "tabfeed://pair?host=h&port=0&token=t&pin=\(pin)", "tabfeed://pair?host=h&port=70000&token=t&pin=\(pin)",
+            "tabfeed://pair?host=&port=1&token=t&pin=\(pin)", "tabfeed://pair?host=h&port=1&token=&pin=\(pin)",
+            "tabfeed://pair?host=h&port=1&token=t&pin=abc", "tabfeed://pair?host=h/x&port=1&token=t&pin=\(pin)",
+        ] {
+            XCTAssertNil(Pairing(link: link), link)
+        }
+    }
+
+    func testQueryItemsAreEscaped() {
+        let pairing = Pairing(host: "h", port: 1, token: "t", pin: pin)
+        XCTAssertEqual(pairing.url(path: "/v1/posts", query: ["after": "7", "pane": "3"])?.absoluteString,
+                       "https://h:1/v1/posts?after=7&pane=3")
+    }
+}
+
+final class PinTests: XCTestCase {
+    func testOnlyTheCertificateWithTheScannedFingerprintPasses() {
+        let certificate = Data("certificate bytes".utf8)
+        let pin = Pin.fingerprint(of: certificate)
+        XCTAssertEqual(pin.count, 64)
+        XCTAssertTrue(Pin.matches(certificate: certificate, pin: pin))
+        XCTAssertTrue(Pin.matches(certificate: certificate, pin: pin.uppercased()))
+        XCTAssertFalse(Pin.matches(certificate: Data("another".utf8), pin: pin))
+        XCTAssertFalse(Pin.matches(certificate: certificate, pin: ""))
+    }
+}
+
+final class ModelTests: XCTestCase {
+    func testTheBridgeRepliesDecode() throws {
+        let tabs = try JSONDecoder().decode(TabList.self, from: Data("""
+        {"tabs":[{"pane":3,"name":"gadget","cwd":"/g","claude":true,"watched":true,
+                  "latest":{"id":1,"pane":3,"tab":"gadget","text":"built","at":1796115375201}},
+                 {"pane":4,"name":"idle","cwd":"/i","claude":false,"watched":false}]}
+        """.utf8))
+        XCTAssertEqual(tabs.tabs.map(\.name), ["gadget", "idle"])
+        XCTAssertEqual(tabs.tabs[0].latest?.text, "built")
+        XCTAssertNil(tabs.tabs[1].latest)
+        XCTAssertEqual(tabs.tabs.map(\.watched), [true, false])
+        let watch = try JSONDecoder().decode(Watching.self, from: Data(#"{"pane":3,"watched":true}"#.utf8))
+        XCTAssertTrue(watch.watched)
+
+        let posts = try JSONDecoder().decode(PostList.self, from: Data("""
+        {"posts":[{"id":2,"pane":3,"tab":"gadget","text":"hi","at":1000,"mine":true},
+                  {"id":1,"pane":3,"tab":"gadget","text":"built","at":0,"reaction":"👍"}]}
+        """.utf8))
+        XCTAssertEqual(posts.posts.map(\.isMine), [true, false])
+        XCTAssertEqual(posts.posts.map(\.reaction), [nil, "👍"])
+        XCTAssertEqual(Post.reactions, ["👍", "👎", "❤️"])
+        XCTAssertEqual(posts.posts[0].date, Date(timeIntervalSince1970: 1))
+    }
+
+    func testATabWaitsOnMeWhileItsNewestPostAsks() throws {
+        let posts = try JSONDecoder().decode(PostList.self, from: Data("""
+        {"posts":[{"id":6,"pane":5,"tab":"c","text":"which?","at":0,"asks":true},
+                  {"id":5,"pane":4,"tab":"b","text":"ok","at":0,"mine":true},
+                  {"id":4,"pane":4,"tab":"b","text":"approve?","at":0,"asks":true},
+                  {"id":3,"pane":3,"tab":"a","text":"email?","at":0,"asks":true},
+                  {"id":2,"pane":3,"tab":"a","text":"built","at":0},
+                  {"id":1,"pane":5,"tab":"c","text":"old?","at":0,"asks":true}]}
+        """.utf8)).posts
+        XCTAssertEqual(posts.map(\.isAsk), [true, false, true, true, false, true])
+        // Pane 4 was answered from the phone; pane 5 shows only its newest question.
+        XCTAssertEqual(Post.waiting(posts).map(\.id), [6, 3])
+        XCTAssertEqual(Post.waiting([]), [])
+    }
+
+    func testNewPostsMergeNewestFirstWithoutDuplicates() {
+        func post(_ id: Int) -> Post { Post(id: id, pane: 1, tab: "t", text: "\(id)", at: 0, mine: nil) }
+        let merged = Post.merge([post(3), post(1)], with: [post(4), post(3), post(2)])
+        XCTAssertEqual(merged.map(\.id), [4, 3, 2, 1])
+    }
+
+    func testAgeReadsShort() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        func age(_ seconds: Double) -> String { Post.age(of: now.addingTimeInterval(-seconds), now: now) }
+        XCTAssertEqual(age(5), "now")
+        XCTAssertEqual(age(90), "1m")
+        XCTAssertEqual(age(3 * 3600 + 10), "3h")
+        XCTAssertEqual(age(2 * 86400 + 5), "2d")
+    }
+}

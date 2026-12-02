@@ -68,4 +68,24 @@ local root = window:active_tab()
 window:spawn_tab { parent_tab_id = root:tab_id() }
 ```
 
+### first_child
 
+{{since('nightly')}}
+
+With `parent_tab_id`: when `true`, the new tab becomes the root's first child
+instead of its last. Defaults to `false`.
+
+```lua
+window:spawn_tab { parent_tab_id = root:tab_id(), first_child = true }
+```
+
+### background
+
+{{since('nightly')}}
+
+When `true`, the tab that has the focus keeps it: the new tab is not shown,
+and the tab history is left as it was. Defaults to `false`.
+
+```lua
+window:spawn_tab { background = true }
+```

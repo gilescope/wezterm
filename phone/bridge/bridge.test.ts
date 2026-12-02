@@ -5,7 +5,7 @@ import { type LocalDeps, type LocalRequest, handleLocal, pageUrl, parentPid } fr
 import { newText } from './delta';
 import { pairingLink } from './pairing';
 import { type Deps, handle } from './routes';
-import { Posts } from './posts';
+import { Posts, headlines } from './posts';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
 import { watcher } from './watch';
@@ -111,6 +111,38 @@ describe('Posts', () => {
   });
 });
 
+describe('headlines', () => {
+  const post = (id: number, metrics?: { name: string; value: string }[], mine = false) =>
+    ({ id, pane: 3, tab: 't', text: 'x', at: id * 1000, ...(metrics && { metrics }), ...(mine && { mine }) });
+
+  test('each number from where it started to where it is now, oldest first seen first', () => {
+    const posts = [
+      post(1, [{ name: 'tests passing', value: '12/56' }]),
+      post(2, [{ name: 'tests passing', value: '40/56' }, { name: 'scroll fps', value: '38' }]),
+      post(3),
+      post(4, [{ name: 'Tests passing', value: '56/56' }]),
+      post(5, [{ name: 'scroll fps', value: '120' }]),
+    ].reverse(); // the store lists newest first
+    expect(headlines(posts)).toEqual([
+      { name: 'tests passing', first: '12/56', latest: '56/56', firstAt: 1000, latestAt: 4000 },
+      { name: 'scroll fps', first: '38', latest: '120', firstAt: 2000, latestAt: 5000 },
+    ]);
+  });
+
+  test('a number seen once has no change yet; none at all gives none', () => {
+    expect(headlines([post(1, [{ name: 'p95', value: '180 ms' }])])).toEqual([
+      { name: 'p95', first: '180 ms', latest: '180 ms', firstAt: 1000, latestAt: 1000 },
+    ]);
+    expect(headlines([post(1), post(2)])).toEqual([]);
+  });
+
+  test('the three most recently reported, and never from my own messages', () => {
+    const posts = [1, 2, 3, 4].map((n) => post(n, [{ name: `m${n}`, value: `${n}` }])).reverse();
+    expect(headlines(posts).map((h) => h.name)).toEqual(['m2', 'm3', 'm4']);
+    expect(headlines([post(1, [{ name: 'x', value: '1' }], true)])).toEqual([]);
+  });
+});
+
 describe('summarise', () => {
   test('the prompt fences the terminal text and names the tab', () => {
     const prompt = summaryPrompt({ tab: 'widget', claude: true, text: 'cargo test\nok' });
@@ -160,6 +192,19 @@ describe('summarise', () => {
     expect(parseVerdict('NEXT: only a next action')).toBeUndefined();
     expect(parseVerdict(`Done.\nNEXT: ${'y'.repeat(300)}`)?.next?.length).toBe(160);
     expect(SYSTEM).toContain('NEXT:');
+  });
+
+  test('METRIC: lines are headline numbers, kept apart from the post', () => {
+    expect(parseVerdict('Tests now pass.\nMETRIC: tests passing = 56/56\nMETRIC: p95 latency = 180 ms\nNEXT: Claude opens the PR.')).toEqual({
+      text: 'Tests now pass.',
+      next: 'Claude opens the PR.',
+      metrics: [{ name: 'tests passing', value: '56/56' }, { name: 'p95 latency', value: '180 ms' }],
+    });
+    // At most three; a line without "name = value", or too long, is dropped.
+    const many = parseVerdict(['Done.', ...[1, 2, 3, 4].map((n) => `METRIC: m${n} = ${n}`), 'METRIC: no equals', `METRIC: x = ${'9'.repeat(60)}`].join('\n'));
+    expect(many?.metrics?.map((m) => m.name)).toEqual(['m1', 'm2', 'm3']);
+    expect(parseVerdict('Done.\nMETRIC: no equals')).toEqual({ text: 'Done.' });
+    expect(SYSTEM).toContain('METRIC:');
   });
 
   test('the instructions tell the model how to flag a waiting tab', () => {
@@ -559,6 +604,14 @@ describe('local page listener', () => {
     const reply = await handleLocal({ method: 'POST', path: '/v1/tabs/3/watch', query: {}, host, auth, body: '{"on":true}' }, deps);
     expect(reply.status).toBe(200);
     expect(watched.has(3)).toBe(true);
+  });
+
+  test('the headline numbers of a tab, for the top of its page', async () => {
+    const { deps } = setup();
+    deps.api.posts.add({ pane: 3, tab: 'gadget', text: 'faster', at: 7, metrics: [{ name: 'fps', value: '120' }] });
+    const reply = await get(deps, '/v1/headlines', { query: { pane: '3' } });
+    expect(reply).toEqual({ status: 200, body: { headlines: [{ name: 'fps', first: '120', latest: '120', firstAt: 7, latestAt: 7 }] } });
+    expect((await get(deps, '/v1/headlines', { query: { pane: '3' }, auth: undefined })).status).toBe(401);
   });
 
   test('nothing here can type into a terminal: message and react are not served', async () => {

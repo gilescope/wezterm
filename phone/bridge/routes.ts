@@ -1,5 +1,5 @@
 import { tokenMatches } from './auth';
-import type { Posts } from './posts';
+import { type Posts, headlines } from './posts';
 import type { Tab } from './tabs';
 
 export type Request = { method: string; path: string; query: Record<string, string>; auth?: string | null; body?: string };
@@ -37,6 +37,10 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
   if (method === 'GET' && path === '/v1/posts') {
     const posts = deps.posts.list({ pane: number(request.query.pane), after: number(request.query.after) });
     return { status: 200, body: { posts: posts.slice(0, 200) } };
+  }
+
+  if (method === 'GET' && path === '/v1/headlines') {
+    return { status: 200, body: { headlines: headlines(deps.posts.list({ pane: number(request.query.pane) })) } };
   }
 
   const message = /^\/v1\/tabs\/(\d+)\/message$/.exec(path);

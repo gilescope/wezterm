@@ -1,4 +1,27 @@
-export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean; reaction?: string; asks?: true; next?: string };
+export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean; reaction?: string; asks?: true; next?: string;
+  /** Headline numbers the summariser read off the tab's text, e.g. tests passing = 56/56. */
+  metrics?: Metric[];
+};
+export type Metric = { name: string; value: string };
+export type Headline = { name: string; first: string; latest: string; firstAt: number; latestAt: number };
+
+/** Each number a tab has reported, from where it started to where it is now: the three most
+ *  recently reported, in the order they were first seen. Names match whatever their case.
+ *  `posts` newest first, as Posts.list gives them. */
+export function headlines(posts: Post[]): Headline[] {
+  const byName = new Map<string, Headline>();
+  for (const post of [...posts].reverse()) {
+    if (post.mine) continue;
+    for (const { name, value } of post.metrics ?? []) {
+      const key = name.toLowerCase();
+      const seen = byName.get(key);
+      if (seen) Object.assign(seen, { latest: value, latestAt: post.at });
+      else byName.set(key, { name, first: value, latest: value, firstAt: post.at, latestAt: post.at });
+    }
+  }
+  const recent = [...byName.values()].sort((a, b) => b.latestAt - a.latestAt).slice(0, 3);
+  return [...byName.values()].filter((h) => recent.includes(h));
+}
 
 /** The feed: summaries and the messages sent from the phone, oldest dropped past `cap`. */
 export class Posts {

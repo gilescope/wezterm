@@ -17,7 +17,7 @@ export type LocalDeps = {
 };
 
 // Read, and the opt-in switch. Not /message, not /react.
-const SERVED = [/^GET \/v1\/tabs$/, /^GET \/v1\/posts$/, /^POST \/v1\/tabs\/\d+\/watch$/];
+const SERVED = [/^GET \/v1\/tabs$/, /^GET \/v1\/posts$/, /^GET \/v1\/headlines$/, /^POST \/v1\/tabs\/\d+\/watch$/];
 
 /** The token rides after the #: a browser never sends that part to a server or in a Referer. */
 export const pageUrl = (port: number, pane: number, token: string) => `http://127.0.0.1:${port}/tab/${pane}#k=${token}`;

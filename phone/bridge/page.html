@@ -59,6 +59,13 @@
   .head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
   .head .when { color: var(--soft); }
 
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 22px 32px; margin-top: 38px; }
+  .metric { min-width: 0; }
+  .metric .name { font: 13px/1.3 var(--data); color: var(--faint); letter-spacing: .02em; overflow-wrap: anywhere; }
+  .metric .now { margin-top: 4px; font: 700 36px/1.1 var(--data); color: var(--star); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .metric .was { margin-top: 6px; font: 14px/1.4 var(--data); color: var(--soft); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .metric .was b { font-weight: 600; color: var(--ink); }
+  .metric.same .now { color: var(--ink); }
   .goal { margin: 0; font: italic 400 27px/1.42 var(--voice); text-wrap: pretty; max-width: 30em; }
 
   /* Next action: the line the eye should land on. No box: size, and a rail when it is yours. */
@@ -117,6 +124,9 @@
       <p class="where" id="where"></p>
     </div>
   </header>
+
+  <!-- Headline numbers: where each started when the tab was first summarised, and now. -->
+  <section class="metrics" id="metrics" hidden></section>
 
   <!-- Getting Things Done: why, the very next action, and where it is. -->
   <section id="goal-row" hidden>
@@ -284,6 +294,20 @@
       const theirs = posts.filter((post) => !post.mine);
       const ask = posts[0]?.asks ? posts[0] : undefined;
       const state = theirs.find((post) => !post.asks);
+
+      // Headline numbers: big where it is now, small where it started.
+      const { headlines } = await call(`/v1/headlines?pane=${pane}`);
+      $('metrics').hidden = headlines.length === 0;
+      $('metrics').replaceChildren(...headlines.map((h) => {
+        const same = h.first === h.latest;
+        const box = el('div', `metric${same ? ' same' : ''}`);
+        box.append(el('div', 'name', h.name), el('div', 'now', h.latest));
+        const was = el('div', 'was');
+        if (same) was.append(`as of ${age(h.latestAt)}`);
+        else { was.append('from '); was.append(el('b', '', h.first)); was.append(` · ${age(h.firstAt)}`); }
+        box.append(was);
+        return box;
+      }));
 
       $('goal-row').hidden = !context.why;
       if (context.why) $('goal').textContent = asGoal(context.why);

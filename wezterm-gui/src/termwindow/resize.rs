@@ -2,7 +2,6 @@ use crate::resize_increment_calculator::ResizeIncrementCalculator;
 use crate::utilsprites::RenderMetrics;
 use ::window::{Dimensions, ResizeIncrement, Window, WindowOps, WindowState};
 use config::{ConfigHandle, DimensionContext};
-use mux::Mux;
 use std::rc::Rc;
 use wezterm_font::FontConfiguration;
 use wezterm_term::TerminalSize;
@@ -302,12 +301,10 @@ impl super::TermWindow {
 
         self.terminal_size = size;
 
-        let mux = Mux::get();
-        if let Some(window) = mux.get_window(self.mux_window_id) {
-            for tab in window.iter_tabs() {
-                tab.resize(size);
-            }
-        };
+        // Only the tab on screen. Resizing a tab rewraps every line of its scrollback and
+        // makes its programs redraw, which with dozens of tabs made each step of a drag
+        // take a quarter of a second: the others fit themselves when next shown.
+        self.fit_active_tab();
         self.resize_overlays();
         self.invalidate_fancy_tab_bar();
         self.update_title();

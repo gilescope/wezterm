@@ -2486,8 +2486,19 @@ impl TermWindow {
         Ok(())
     }
 
+    /// Give the tab on screen the window's current size, if it does not have it yet: a
+    /// resize only reaches the tab shown at the time (see `apply_dimensions`).
+    pub fn fit_active_tab(&self) {
+        let mux = Mux::get();
+        if let Some(tab) = mux.get_active_tab_for_window(self.mux_window_id) {
+            tab.fit(self.terminal_size);
+        }
+    }
+
     /// Focus, animation and bar refresh shared by every way of switching tab.
     fn after_tab_activated(&mut self, prev_pane: Option<Arc<dyn Pane>>, changed: bool) {
+        // Before the switch animation reads the new tab's screen.
+        self.fit_active_tab();
         if let Some(pane) = self.get_active_pane_or_overlay() {
             pane.focus_changed(true);
             if changed {

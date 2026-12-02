@@ -671,6 +671,18 @@ impl Tab {
         self.inner.lock().resize(size)
     }
 
+    /// Resize to `size` unless already that size; true when it did. Resizing rewraps
+    /// every line of the panes' scrollback and makes their programs redraw, so a window
+    /// fits only the tab on screen as it changes size, and the others when next shown.
+    pub fn fit(&self, size: TerminalSize) -> bool {
+        let mut inner = self.inner.lock();
+        if inner.get_size() == size {
+            return false;
+        }
+        inner.resize(size);
+        true
+    }
+
     /// Called when running in the mux server after an individual pane
     /// has been resized.
     /// Because the split manipulation happened on the GUI we "lost"
@@ -2274,6 +2286,31 @@ mod test {
     use url::Url;
     use wezterm_term::color::ColorPalette;
     use wezterm_term::{KeyCode, KeyModifiers, Line, MouseEvent, StableRowIndex};
+
+    /// A tab is resized only when its size really changes: resizing rewraps every line of
+    /// its panes' scrollback and makes their programs redraw.
+    #[test]
+    fn fit_resizes_only_when_the_size_changes() {
+        let size = TerminalSize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 800,
+            pixel_height: 600,
+            dpi: 96,
+        };
+        let tab = Tab::new(&size);
+        tab.assign_pane(&FakePane::new(1, size));
+        assert!(!tab.fit(size), "already that size");
+        let wider = TerminalSize {
+            cols: 100,
+            pixel_width: 1000,
+            ..size
+        };
+        assert!(tab.fit(wider));
+        assert_eq!(tab.get_size().cols, 100);
+        assert_eq!(tab.iter_panes()[0].width, 100, "the pane follows");
+        assert!(!tab.fit(wider), "a second fit to the same size does nothing");
+    }
 
     struct FakePane {
         id: PaneId,

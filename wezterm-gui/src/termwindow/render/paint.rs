@@ -16,6 +16,9 @@ pub enum AllowImage {
 impl crate::TermWindow {
     pub fn paint_impl(&mut self, frame: &mut RenderFrame) {
         self.num_frames += 1;
+        // A tab shown some other way (from Lua, from the mux) catches up with any resize
+        // here, before it is drawn.
+        self.fit_active_tab();
         // If nothing on screen needs animating, then we can avoid
         // invalidating as frequently
         *self.has_animation.borrow_mut() = None;

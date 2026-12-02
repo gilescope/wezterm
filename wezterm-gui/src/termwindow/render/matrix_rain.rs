@@ -78,11 +78,12 @@ fn hold_released(now: Instant, until: Instant) -> bool {
 }
 
 /// A pane sets this user variable (to anything non-empty) while it has nothing to
-/// show yet: a browser tab unloaded to save memory, about to be reloaded. A switch
+/// show yet: a browser tab about to load, new or unloaded to save memory. A switch
 /// to it holds the rain until its picture arrives, hiding the load.
 pub const HOLD_RAIN_VAR: &str = "wezterm_hold_rain_for_picture";
-/// How long the rain waits for such a pane's picture before resolving anyway.
-const PICTURE_WAIT_MS: u64 = 2500;
+/// How long the rain waits for such a pane's picture before resolving anyway. A big
+/// GitHub page takes about 3 s (4 when the browser has to start): this covers both.
+const PICTURE_WAIT_MS: u64 = 5000;
 /// The share of a pane's cells that must hold a picture for it to count as arrived.
 const PICTURE_SHARE: f32 = 0.5;
 
@@ -1654,6 +1655,16 @@ mod scrub_test {
         let until = t0 + Duration::from_millis(PICTURE_WAIT_MS);
         assert!(!hold_over(t0, until, true, false));
         assert!(hold_over(t0, until, true, true));
+    }
+
+    /// A link to a big GitHub pull request takes GitHub about 2 s to answer and the page
+    /// about 3 s to show (measured: 2.6 s with the browser running, 3.7 s without):
+    /// the rain must still be falling then, not give way to a black pane.
+    #[test]
+    fn a_hold_waiting_for_a_picture_outlasts_a_slow_page() {
+        let t0 = Instant::now();
+        let until = t0 + Duration::from_millis(PICTURE_WAIT_MS);
+        assert!(!hold_over(t0 + Duration::from_millis(4000), until, true, false));
     }
 
     #[test]

@@ -1664,7 +1664,12 @@ mod scrub_test {
     fn a_hold_waiting_for_a_picture_outlasts_a_slow_page() {
         let t0 = Instant::now();
         let until = t0 + Duration::from_millis(PICTURE_WAIT_MS);
-        assert!(!hold_over(t0 + Duration::from_millis(4000), until, true, false));
+        assert!(!hold_over(
+            t0 + Duration::from_millis(4000),
+            until,
+            true,
+            false
+        ));
     }
 
     #[test]

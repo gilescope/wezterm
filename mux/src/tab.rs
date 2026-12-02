@@ -2309,7 +2309,10 @@ mod test {
         assert!(tab.fit(wider));
         assert_eq!(tab.get_size().cols, 100);
         assert_eq!(tab.iter_panes()[0].width, 100, "the pane follows");
-        assert!(!tab.fit(wider), "a second fit to the same size does nothing");
+        assert!(
+            !tab.fit(wider),
+            "a second fit to the same size does nothing"
+        );
     }
 
     struct FakePane {

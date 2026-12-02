@@ -33,6 +33,13 @@ impl TerminfoRenderer {
         }
     }
 
+    /// Forget what earlier renders left set: the next render starts from default
+    /// attributes, as a new renderer would, without copying the capabilities again.
+    pub fn reset(&mut self) {
+        self.current_attr = CellAttributes::default();
+        self.pending_attr = None;
+    }
+
     fn get_capability<'a, T: TermInfoCapability<'a>>(&'a self) -> Option<T> {
         self.caps.terminfo_db().and_then(|db| db.get::<T>())
     }

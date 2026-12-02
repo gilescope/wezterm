@@ -137,9 +137,18 @@ impl termwiz::render::RenderTty for FormatTarget {
 pub fn format_as_escapes(items: Vec<FormatItem>) -> anyhow::Result<String> {
     let mut changes: Vec<Change> = items.into_iter().map(Into::into).collect();
     changes.push(Change::AllAttributes(CellAttributes::default()).into());
-    let mut renderer = new_wezterm_terminfo_renderer();
+    // A new renderer copies the whole terminfo database, and the tab bar formats every
+    // tab's title on each rebuild: keep one per thread and reset it instead.
+    thread_local! {
+        static RENDERER: std::cell::RefCell<TerminfoRenderer> =
+            std::cell::RefCell::new(new_wezterm_terminfo_renderer());
+    }
     let mut target = FormatTarget { target: vec![] };
-    renderer.render_to(&changes, &mut target)?;
+    RENDERER.with(|renderer| {
+        let mut renderer = renderer.borrow_mut();
+        renderer.reset();
+        renderer.render_to(&changes, &mut target)
+    })?;
     Ok(String::from_utf8(target.target)?)
 }
 
@@ -300,4 +309,30 @@ pub fn lines_to_escapes(lines: Vec<Line>) -> anyhow::Result<String> {
     let mut target = Target { target: vec![] };
     renderer.render_to(&changes, &mut target)?;
     Ok(String::from_utf8(target.target)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use termwiz::cell::Intensity;
+
+    /// Each call renders as if from a new renderer: nothing carries over from the last one,
+    /// whatever attributes it ended on.
+    #[test]
+    fn every_format_starts_from_default_attributes() {
+        let bold = || {
+            vec![
+                FormatItem::Attribute(AttributeChange::Intensity(Intensity::Bold)),
+                FormatItem::Text("a".into()),
+            ]
+        };
+        let plain = || vec![FormatItem::Text("b".into())];
+        let first_bold = format_as_escapes(bold()).unwrap();
+        let first_plain = format_as_escapes(plain()).unwrap();
+        for _ in 0..3 {
+            assert_eq!(format_as_escapes(bold()).unwrap(), first_bold);
+            assert_eq!(format_as_escapes(plain()).unwrap(), first_plain);
+        }
+        assert!(first_bold.contains('a') && !first_plain.contains("\u{1b}[1m"));
+    }
 }

@@ -124,7 +124,7 @@ fn call_format_tab_titles(
         };
         let tabs = lua.create_sequence_from(tab_info.iter().cloned())?;
         let panes = lua.create_sequence_from(pane_info.iter().cloned())?;
-        let config = (**config).clone().into_lua(&*lua)?;
+        let config = config_as_lua(&lua, config)?;
 
         requests
             .iter()
@@ -154,6 +154,32 @@ fn call_format_tab_titles(
             vec![None; requests.len()]
         }
     }
+}
+
+/// The config as the Lua table every `format-tab-title` (and `format-window-title`)
+/// call receives. Building it
+/// walks the whole config, which was most of a bar rebuild, and a rebuild runs on every
+/// resize step: so it is made once per config generation and kept in the Lua state
+/// (a reload makes a new state anyway). One table is shared by every call of a
+/// generation, so a callback that writes to it sees its own writes later.
+pub(crate) fn config_as_lua<'lua>(
+    lua: &'lua mlua::Lua,
+    config: &ConfigHandle,
+) -> mlua::Result<mlua::Value<'lua>> {
+    use mlua::IntoLua;
+    const KEY: &str = "wezterm-format-tab-title-config";
+    let generation = config.generation();
+    if let Ok(cached) = lua.named_registry_value::<mlua::Table>(KEY) {
+        if cached.get::<_, usize>("generation")? == generation {
+            return cached.get("value");
+        }
+    }
+    let value = (**config).clone().into_lua(lua)?;
+    let cached = lua.create_table()?;
+    cached.set("generation", generation)?;
+    cached.set("value", value.clone())?;
+    lua.set_named_registry_value(KEY, cached)?;
+    Ok(value)
 }
 
 fn title_text_from_lua(lua: &mlua::Lua, v: mlua::Value) -> anyhow::Result<Option<TitleText>> {
@@ -1274,6 +1300,60 @@ mod tests {
         tab_info[0].is_active = false;
         tab_info[1].is_active = true;
         assert!(browser_selected(&tab_info));
+    }
+
+    /// Converting the whole config to a Lua table took most of each bar
+    /// rebuild (a rebuild runs on every resize step): it is made once per
+    /// config generation and the same table handed to every call.
+    #[test]
+    fn the_config_table_is_converted_once_per_generation() {
+        config::use_test_configuration();
+        let lua = config::lua::make_lua_context(Path::new("/nonexistent/wezterm.lua"))
+            .expect("lua context");
+        lua.load(
+            r#"
+            local wezterm = require 'wezterm'
+            configs, same = 0, true
+            wezterm.on('format-tab-title', function(tab, tabs, panes, config, hover, max_width)
+                if first == nil then first = config end
+                same = same and rawequal(first, config)
+                configs = configs + 1
+                return tab.tab_title
+            end)
+            "#,
+        )
+        .exec()
+        .expect("register callback");
+        config::use_this_lua_context_for_tests(lua);
+        let (tab_info, pane_info) = tabs(3);
+        let read = || {
+            config::run_immediate_with_lua_config(|lua| {
+                let lua = lua.expect("lua installed");
+                let globals = lua.globals();
+                let seen = (
+                    globals.get::<_, usize>("configs")?,
+                    globals.get::<_, bool>("same")?,
+                );
+                lua.load("configs, same, first = 0, true, nil").exec()?;
+                Ok(seen)
+            })
+            .unwrap()
+        };
+        // Other tests reload the process-wide config, which rightly makes a new table:
+        // only a pair of builds within one generation says anything.
+        for _ in 0..50 {
+            let generation = config::configuration().generation();
+            build_from(None, &tab_info, &pane_info, None);
+            build_from(None, &tab_info, &pane_info, None);
+            let (configs, same) = read();
+            if config::configuration().generation() != generation {
+                continue;
+            }
+            assert_eq!(configs, 6, "every tab is still asked, in both builds");
+            assert!(same, "one config table for the whole generation");
+            return;
+        }
+        panic!("the config was reloaded during every attempt");
     }
 
     /// A spinner frame (10 Hz while an agent works) only re-asks Lua for

@@ -2286,7 +2286,7 @@ impl TermWindow {
                             active_pane.clone(),
                             tabs,
                             panes,
-                            (*self.config).clone(),
+                            crate::tabbar::config_as_lua(&lua, &self.config)?,
                         ),
                     ),
                 )?;

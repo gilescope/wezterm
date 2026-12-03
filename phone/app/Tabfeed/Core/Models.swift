@@ -62,3 +62,20 @@ struct PostList: Codable { var posts: [Post] }
 struct Watching: Codable { var pane: Int; var watched: Bool }
 struct Sent: Codable { var post: Post }
 struct Failure: Codable { var error: String }
+
+/// A tab's terminal as text: its screen and scrollback, for reading in full on the phone.
+struct Screen: Codable, Equatable {
+    var pane: Int
+    var text: String
+    var at: Double
+
+    /// The widest line, in characters.
+    var columns: Int { text.split(separator: "\n", omittingEmptySubsequences: false).map(\.count).max() ?? 0 }
+
+    /// The point size at which `columns` monospaced characters fill `width`, kept readable:
+    /// below 6 pt it scrolls sideways instead, and a narrow screen is never blown up past 16.
+    static func fittingFontSize(width: Double, columns: Int) -> Double {
+        guard columns > 0 else { return 16 }
+        return min(16, max(6, width / (0.6 * Double(columns))))
+    }
+}

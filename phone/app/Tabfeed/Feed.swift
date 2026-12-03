@@ -81,6 +81,21 @@ final class Feed {
         }
     }
 
+    /// The tab's terminal as text; nil, with the problem said, when the Mac cannot be reached.
+    func screen(of pane: Int) async -> Screen? {
+        guard let client else { return nil }
+        do {
+            let screen = try await client.screen(of: pane)
+            problem = nil
+            return screen
+        } catch is CancellationError {
+            return nil
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Can't reach the Mac."
+            return nil
+        }
+    }
+
     /// Whether a reaction to this post can be delivered: Claude must be running in its tab.
     func canReact(to post: Post) -> Bool {
         !post.isMine && tabs.contains { $0.pane == post.pane && $0.claude }

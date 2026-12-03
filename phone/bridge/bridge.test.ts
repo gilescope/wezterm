@@ -226,6 +226,7 @@ describe('handle', () => {
   const auth = `Bearer ${token}`;
   const setup = () => {
     const sent: [number, string][] = [];
+    const read: [number, number][] = [];
     const posts = new Posts();
     posts.add({ pane: 3, tab: 'gadget', text: 'built', at: 5 });
     const watched = new Set<number>();
@@ -237,8 +238,9 @@ describe('handle', () => {
       posts,
       send: async (pane, text) => void sent.push([pane, text]),
       now: () => 99,
+      screen: async (pane, lines) => (read.push([pane, lines]), 'line one   \n$ cargo test\nok\n\n\n'),
     };
-    return { deps, sent, posts };
+    return { deps, sent, posts, read };
   };
 
   test('no token, no service: nothing is revealed and nothing is sent', async () => {
@@ -304,6 +306,29 @@ describe('handle', () => {
     expect(((await handle({ method: 'GET', path: '/v1/tabs', query: {}, auth }, deps)).body as any).tabs[0].watched).toBe(true);
     expect(await post(3, '{"on":false}')).toEqual({ status: 200, body: { pane: 3, watched: false } });
     expect(deps.watched(3)).toBe(false);
+  });
+
+  describe('screen', () => {
+    test('a main tab\'s screen and scrollback, trailing blanks dropped, for the phone to show in full', async () => {
+      const { deps, read } = setup();
+      const reply = await handle({ method: 'GET', path: '/v1/tabs/3/screen', query: {}, auth }, deps);
+      expect(reply).toEqual({ status: 200, body: { pane: 3, text: 'line one\n$ cargo test\nok', at: 99 } });
+      expect(read).toEqual([[3, 500]]);
+    });
+
+    test('how far back is asked for, within bounds', async () => {
+      const { deps, read } = setup();
+      for (const lines of ['50', '99999', 'x', '0'])
+        await handle({ method: 'GET', path: '/v1/tabs/3/screen', query: { lines }, auth }, deps);
+      expect(read.map(([, lines]) => lines)).toEqual([50, 5000, 500, 500]);
+    });
+
+    test('only a main tab, and only with the token', async () => {
+      const { deps, read } = setup();
+      expect((await handle({ method: 'GET', path: '/v1/tabs/8/screen', query: {}, auth }, deps)).status).toBe(404);
+      expect((await handle({ method: 'GET', path: '/v1/tabs/3/screen', query: {} }, deps)).status).toBe(401);
+      expect(read).toEqual([]);
+    });
   });
 
   describe('reactions', () => {
@@ -572,6 +597,7 @@ describe('local page listener', () => {
         now: () => 99,
         watched: (pane) => watched.has(pane),
         watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)),
+        screen: async () => 'secret screen',
       },
     };
     return { deps, sent, watched };
@@ -619,6 +645,11 @@ describe('local page listener', () => {
     for (const [path, body] of [['/v1/tabs/3/message', '{"text":"rm -rf"}'], ['/v1/posts/1/react', '{"emoji":"👍"}']])
       expect((await handleLocal({ method: 'POST', path, query: {}, host, auth, body }, deps)).status).toBe(404);
     expect(sent).toEqual([]);
+  });
+
+  test('the screen is for the phone only, not for a web page', async () => {
+    const { deps } = setup();
+    expect((await get(deps, '/v1/tabs/3/screen')).status).toBe(404);
   });
 
   test('the context of a main tab; none for a pane that is not one', async () => {

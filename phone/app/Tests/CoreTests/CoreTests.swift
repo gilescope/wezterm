@@ -97,4 +97,21 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(age(3 * 3600 + 10), "3h")
         XCTAssertEqual(age(2 * 86400 + 5), "2d")
     }
+
+    func testAScreenDecodesAndKnowsItsWidestLine() throws {
+        let screen = try JSONDecoder().decode(Screen.self, from: Data("""
+        {"pane":3,"text":"$ ls\\nCargo.toml  src  ünïcode-wide\\nok","at":1000}
+        """.utf8))
+        XCTAssertEqual(screen.pane, 3)
+        XCTAssertEqual(screen.columns, 29)
+        XCTAssertEqual(Screen(pane: 1, text: "", at: 0).columns, 0)
+    }
+
+    func testTheFontFitsTheWidestLineWithinReadableBounds() {
+        // A monospaced glyph is ~0.6 of its point size wide.
+        XCTAssertEqual(Screen.fittingFontSize(width: 720, columns: 120), 10, accuracy: 0.01)
+        XCTAssertEqual(Screen.fittingFontSize(width: 720, columns: 400), 6)   // never unreadably small: scroll instead
+        XCTAssertEqual(Screen.fittingFontSize(width: 720, columns: 10), 16)   // never a poster
+        XCTAssertEqual(Screen.fittingFontSize(width: 720, columns: 0), 16)
+    }
 }

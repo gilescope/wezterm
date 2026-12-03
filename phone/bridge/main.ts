@@ -138,6 +138,7 @@ async function serve() {
 
   const api = {
     token, tabs, posts, send, now: Date.now,
+    screen: (pane: number, lines: number) => run(wez('get-text', '--pane-id', String(pane), '--start-line', String(-lines))),
     watched: (pane: number) => watched.has(pane),
     watch: (pane: number, on: boolean) => {
       if (on) watched.add(pane);

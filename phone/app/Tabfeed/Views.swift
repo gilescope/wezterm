@@ -178,9 +178,6 @@ struct TabsView: View {
 struct ThreadView: View {
     @Environment(Feed.self) private var feed
     let pane: Int
-    @State private var draft = ""
-    @State private var sending = false
-
     private var tab: TabInfo? { feed.tabs.first { $0.pane == pane } }
 
     var body: some View {
@@ -204,9 +201,13 @@ struct ThreadView: View {
                 if let tab { watchSwitch(tab) }
             }
         }
-        .safeAreaInset(edge: .bottom) { composer }
+        .safeAreaInset(edge: .bottom) { Composer(pane: pane) }
         .navigationTitle(tab?.name ?? "Tab")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            NavigationLink { TerminalView(pane: pane) } label: { Image(systemName: "terminal") }
+                .accessibilityLabel("Show the whole terminal")
+        }
     }
 
     /// The opt-in: until this is on, the Mac does not read the tab and Claude sees none of it.
@@ -214,7 +215,7 @@ struct ThreadView: View {
         Toggle(isOn: Binding(get: { tab.watched }, set: { on in Task { await feed.watch(pane, on: on) } })) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Summarise this tab").font(.headline)
-                Text(tab.watched ? "Its text goes to Claude." : "Off: nothing is read or sent.")
+                Text(tab.watched ? "Its text goes to Claude." : "Off: not summarised, nothing goes to Claude.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }
@@ -222,8 +223,18 @@ struct ThreadView: View {
         .padding(.vertical, 10)
         .background(.bar)
     }
+}
 
-    private var composer: some View {
+/// Type into a tab: sent as a paste, then Enter.
+struct Composer: View {
+    @Environment(Feed.self) private var feed
+    let pane: Int
+    @State private var draft = ""
+    @State private var sending = false
+
+    private var tab: TabInfo? { feed.tabs.first { $0.pane == pane } }
+
+    var body: some View {
         HStack(alignment: .bottom, spacing: 10) {
             TextField(tab?.claude == true ? "Message Claude in this tab" : "Type into this tab", text: $draft, axis: .vertical)
                 .font(.title3)
@@ -246,6 +257,71 @@ struct ThreadView: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+}
+
+/// The tab's whole terminal, screen and scrollback, for reading: turned sideways, monospaced,
+/// sized so the widest line fits, following the bottom as it grows. Pinch to zoom.
+struct TerminalView: View {
+    @Environment(Feed.self) private var feed
+    let pane: Int
+    @State private var screen: Screen?
+    @State private var zoom = 1.0
+    @GestureState private var pinch = 1.0
+    @State private var following = true
+
+    private var tab: TabInfo? { feed.tabs.first { $0.pane == pane } }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let fitted = Screen.fittingFontSize(width: geometry.size.width - 16, columns: screen?.columns ?? 0)
+            let size = min(28, max(5, fitted * zoom * pinch))
+            ScrollViewReader { proxy in
+                ScrollView([.vertical, .horizontal]) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(screen?.text ?? "")
+                            .font(.system(size: size, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .fixedSize()
+                            .textSelection(.enabled)
+                            .padding(8)
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                }
+                .defaultScrollAnchor(.bottomLeading)
+                .onChange(of: screen?.text) {
+                    if following { proxy.scrollTo("bottom", anchor: .bottomLeading) }
+                }
+            }
+            .gesture(MagnifyGesture()
+                .updating($pinch) { value, pinch, _ in pinch = value.magnification }
+                .onEnded { zoom = min(4, max(0.4, zoom * $0.magnification)) })
+        }
+        .background(.black)
+        .overlay(alignment: .top) { ProblemBar() }
+        .safeAreaInset(edge: .bottom) { Composer(pane: pane) }
+        .navigationTitle(tab?.name ?? "Terminal")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            Button { following.toggle() } label: {
+                Image(systemName: following ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
+            }
+            .accessibilityLabel(following ? "Following the bottom" : "Not following the bottom")
+        }
+        .task {
+            while !Task.isCancelled {
+                if let fresh = await feed.screen(of: pane) { screen = fresh }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .onAppear { turn(.landscapeRight) }
+        .onDisappear { turn(.portrait) }
+    }
+
+    private func turn(_ orientations: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientations)) { _ in }
     }
 }
 

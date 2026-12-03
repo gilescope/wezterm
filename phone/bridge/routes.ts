@@ -13,9 +13,12 @@ export type Deps = {
   /** Panes the phone opted in to being read and summarised. */
   watched: (pane: number) => boolean;
   watch: (pane: number, on: boolean) => void;
+  /** The last `lines` lines of a pane, screen and scrollback, as plain text. */
+  screen: (pane: number, lines: number) => Promise<string>;
 };
 
 const MAX_MESSAGE = 4000;
+const SCREEN_LINES = 500, MAX_SCREEN_LINES = 5000;
 // Tab and newline are a person's typing; any other control character could drive the terminal.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 
@@ -41,6 +44,17 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
 
   if (method === 'GET' && path === '/v1/headlines') {
     return { status: 200, body: { headlines: headlines(deps.posts.list({ pane: number(request.query.pane) })) } };
+  }
+
+  // The whole terminal, for reading on the phone. Not the opt-in's business: that governs
+  // what goes to Claude, and this goes only to the owner.
+  const screen = /^\/v1\/tabs\/(\d+)\/screen$/.exec(path);
+  if (method === 'GET' && screen) {
+    const tab = deps.tabs().find((candidate) => candidate.pane === Number(screen[1]));
+    if (!tab) return fail(404, 'no main tab with that pane');
+    const lines = Math.min(number(request.query.lines) || SCREEN_LINES, MAX_SCREEN_LINES);
+    const text = (await deps.screen(tab.pane, lines)).replace(/[ \t]+$/gm, '').replace(/\n+$/, '');
+    return { status: 200, body: { pane: tab.pane, text, at: deps.now() } };
   }
 
   const message = /^\/v1\/tabs\/(\d+)\/message$/.exec(path);

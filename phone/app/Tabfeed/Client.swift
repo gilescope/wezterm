@@ -62,6 +62,8 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
         return (try await call("/v1/tabs/\(pane)/watch", body: body) as Watching).watched
     }
 
+    func screen(of pane: Int) async throws -> Screen { try await call("/v1/tabs/\(pane)/screen") }
+
     func react(_ emoji: String, to post: Int) async throws -> Post {
         let body = try JSONEncoder().encode(["emoji": emoji])
         return (try await call("/v1/posts/\(post)/react", body: body) as Sent).post

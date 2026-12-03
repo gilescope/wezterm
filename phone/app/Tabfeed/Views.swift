@@ -6,16 +6,27 @@ func tabColour(_ name: String) -> Color {
     return Color(hue: Double(sum) / 360, saturation: 0.55, brightness: 0.75)
 }
 
+/// A tab's badge: its org's GitHub picture, or its initial on the tab's colour until there is one.
 struct Badge: View {
+    @Environment(Feed.self) private var feed
     let name: String
+    let pane: Int
 
     var body: some View {
-        Text(name.prefix(1).uppercased())
-            .font(.title3.bold())
-            .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
-            .background(tabColour(name), in: Circle())
-            .accessibilityHidden(true)
+        Group {
+            if let picture = feed.avatar(forPane: pane) {
+                Image(uiImage: picture).resizable().scaledToFill()
+            } else {
+                Text(name.prefix(1).uppercased())
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(tabColour(name))
+            }
+        }
+        .frame(width: 44, height: 44)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
     }
 }
 
@@ -72,7 +83,7 @@ struct PostRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Badge(name: post.tab)
+            Badge(name: post.tab, pane: post.pane)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(post.tab).font(.headline)
@@ -139,7 +150,7 @@ struct TabsView: View {
         List(feed.tabs.enumerated().sorted { Self.rank($0) > Self.rank($1) }.map(\.element)) { tab in
             NavigationLink(value: tab.pane) {
                 HStack(alignment: .top, spacing: 12) {
-                    Badge(name: tab.name)
+                    Badge(name: tab.name, pane: tab.pane)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(tab.name).font(.headline)

@@ -1,9 +1,9 @@
 import { tokenMatches } from './auth';
 import { type Posts, headlines } from './posts';
-import type { Tab } from './tabs';
+import { ORG, type Tab } from './tabs';
 
 export type Request = { method: string; path: string; query: Record<string, string>; auth?: string | null; body?: string };
-export type Reply = { status: number; body: unknown };
+export type Reply = { status: number; body: unknown; type?: string };
 export type Deps = {
   token: string;
   tabs: () => Tab[];
@@ -15,6 +15,8 @@ export type Deps = {
   watch: (pane: number, on: boolean) => void;
   /** The last `lines` lines of a pane, screen and scrollback, as plain text. */
   screen: (pane: number, lines: number) => Promise<string>;
+  /** An org's GitHub picture, as PNG bytes; undefined when there is none to be had. */
+  avatar: (org: string) => Promise<Uint8Array | undefined>;
 };
 
 const MAX_MESSAGE = 4000;
@@ -55,6 +57,16 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
     const lines = Math.min(number(request.query.lines) || SCREEN_LINES, MAX_SCREEN_LINES);
     const text = (await deps.screen(tab.pane, lines)).replace(/[ \t]+$/gm, '').replace(/\n+$/, '');
     return { status: 200, body: { pane: tab.pane, text, at: deps.now() } };
+  }
+
+  // Only the orgs the tabs are in: the bridge is no proxy for fetching anything from GitHub.
+  const avatar = /^\/v1\/orgs\/([^/]+)\/avatar$/.exec(path);
+  if (method === 'GET' && avatar) {
+    const org = avatar[1];
+    if (!ORG.test(org) || !deps.tabs().some((tab) => tab.org === org)) return fail(404, 'no tab is in that org');
+    const png = await deps.avatar(org);
+    if (!png) return fail(404, 'no picture for that org');
+    return { status: 200, body: png, type: png[0] === 0xff && png[1] === 0xd8 ? 'image/jpeg' : 'image/png' };
   }
 
   const message = /^\/v1\/tabs\/(\d+)\/message$/.exec(path);

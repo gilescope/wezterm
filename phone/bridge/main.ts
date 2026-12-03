@@ -5,9 +5,10 @@
 //   bun main.ts pair    show the QR code the phone scans
 //   bun main.ts page-url PANE   the Summary page of a main tab, for a browser tab on this Mac
 import { X509Certificate, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { cachedAvatar } from './avatars';
 import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
@@ -32,8 +33,8 @@ const CLAUDE = env.TABFEED_CLAUDE ?? join(homedir(), '.local/bin/claude');
 
 const path = (name: string) => join(STATE, name);
 
-function writePrivate(name: string, data: string) {
-  const temp = path(`.${name}.tmp`);
+function writePrivate(name: string, data: string | Uint8Array) {
+  const temp = join(dirname(path(name)), `.${basename(name)}.tmp`); // beside it: a rename never crosses folders
   writeFileSync(temp, data, { mode: 0o600 });
   renameSync(temp, path(name)); // atomic: a crash never leaves half a file
 }
@@ -147,6 +148,30 @@ async function comment(target: string, text: string): Promise<string> {
   return (await run(['gh', kind, 'comment', target, '--body-file', '-'], text, 30_000)).trim().split('\n').pop() ?? target;
 }
 
+/** An org's picture, kept in avatars/ under the state directory; the file's age is the picture's. */
+function avatar(org: string): Promise<Uint8Array | undefined> {
+  const file = path(`avatars/${org}.png`);
+  return cachedAvatar(org, {
+    now: Date.now,
+    read: async () => (existsSync(file) ? { at: statSync(file).mtimeMs, png: new Uint8Array(readFileSync(file)) } : undefined),
+    write: async (png) => {
+      mkdirSync(path('avatars'), { recursive: true, mode: 0o700 });
+      writePrivate(`avatars/${org}.png`, png);
+    },
+    fetch: async (url) => {
+      try {
+        const reply = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10_000) });
+        const png = new Uint8Array(await reply.arrayBuffer());
+        // A picture, and a small one (an org's is a PNG, a person's often a JPEG): nothing else.
+        const type = reply.headers.get('content-type') ?? '';
+        return reply.ok && /^image\/(png|jpeg)$/.test(type) && png.length < 512 * 1024 ? png : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  });
+}
+
 async function serve() {
   const { token, localToken, cert, key } = await identity();
   const parent = parentPid(process.argv.slice(2));
@@ -163,6 +188,7 @@ async function serve() {
 
   const api = {
     token, tabs, posts, send, now: Date.now,
+    avatar,
     screen: (pane: number, lines: number) => run(wez('get-text', '--pane-id', String(pane), '--start-line', String(-lines))),
     watched: (pane: number) => watched.has(pane),
     watch: (pane: number, on: boolean) => {
@@ -193,6 +219,7 @@ async function serve() {
       async fetch(request) {
         const reply = await handle(await asked(request), api).catch(failed);
         if (request.method === 'POST' && reply.status === 200) save();
+        if (reply.type) return new Response(reply.body as Uint8Array, { headers: { 'Content-Type': reply.type, 'Cache-Control': 'max-age=86400' } });
         return Response.json(reply.body, { status: reply.status });
       },
     });

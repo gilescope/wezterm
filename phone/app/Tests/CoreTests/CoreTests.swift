@@ -114,4 +114,12 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Screen.fittingFontSize(width: 720, columns: 10), 16)   // never a poster
         XCTAssertEqual(Screen.fittingFontSize(width: 720, columns: 0), 16)
     }
+
+    func testATabKnowsItsOrgWhenItIsInOne() throws {
+        let tabs = try JSONDecoder().decode(TabList.self, from: Data("""
+        {"tabs":[{"pane":1,"name":"earthbuild","cwd":"/g/EarthBuild/earthbuild","claude":true,"watched":false,"org":"EarthBuild"},
+                 {"pane":2,"name":"me","cwd":"/Users/me","claude":false,"watched":false}]}
+        """.utf8)).tabs
+        XCTAssertEqual(tabs.map(\.org), ["EarthBuild", nil])
+    }
 }

@@ -28,6 +28,16 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
         return (.useCredential, URLCredential(trust: trust))
     }
 
+    /// Raw bytes from the bridge, e.g. an org's picture.
+    func bytes(_ path: String) async throws -> Data {
+        guard let url = pairing.url(path: path, query: [:]) else { throw BridgeError(errorDescription: "Bad address.") }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError(errorDescription: "No picture.") }
+        return data
+    }
+
     private func call<Reply: Decodable>(_ path: String, query: [String: String] = [:], body: Data? = nil) async throws -> Reply {
         guard let url = pairing.url(path: path, query: query) else { throw BridgeError(errorDescription: "Bad address.") }
         var request = URLRequest(url: url)

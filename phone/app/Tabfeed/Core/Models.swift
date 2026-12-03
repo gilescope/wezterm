@@ -53,6 +53,8 @@ struct TabInfo: Codable, Identifiable, Equatable {
     /// Opted in: the Mac reads this tab and sends its new text to Claude for a summary.
     var watched: Bool
     var latest: Post?
+    /// The GitHub org its checkout is in (~/git/<org>/…), whose picture is its badge.
+    var org: String?
 
     var id: Int { pane }
 }

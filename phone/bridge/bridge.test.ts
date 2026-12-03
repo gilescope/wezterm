@@ -8,6 +8,7 @@ import { type Deps, handle } from './routes';
 import { Posts, headlines } from './posts';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
+import { cachedAvatar } from './avatars';
 import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 
@@ -27,10 +28,20 @@ describe('mainTabs', () => {
 
   test('a tab is named after its directory and knows whether Claude runs in it', () => {
     expect(mainTabs(file)).toEqual([
-      { pane: 0, name: 'widget', cwd: '/Users/me/git/acme/widget/', claude: false },
-      { pane: 3, name: 'gadget9', cwd: '/Users/me/git/acme/gadget9/', claude: true },
+      { pane: 0, name: 'widget', cwd: '/Users/me/git/acme/widget/', claude: false, org: 'acme' },
+      { pane: 3, name: 'gadget9', cwd: '/Users/me/git/acme/gadget9/', claude: true, org: 'acme' },
       { pane: 4, name: 'me', cwd: '/Users/me', claude: true },
     ]);
+  });
+
+  test('a tab under ~/git/<org>/ belongs to that org; the org1 mirror names the real one', () => {
+    const orgs = mainTabs([
+      '/Users/me/git/EarthBuild/earthbuild/sub\t1',
+      '/Users/me/git/org1/direct/midnightntwrk/midnight-node\t2',
+      '/Users/me/git/notes.md\t3',
+      '/Users/me/git/bad org/x\t4',
+    ].join('\n')).map((t) => t.org);
+    expect(orgs).toEqual(['EarthBuild', 'midnightntwrk', undefined, undefined]);
   });
 
   test('a line without a pane number is dropped', () => {
@@ -240,6 +251,7 @@ describe('handle', () => {
       send: async (pane, text) => void sent.push([pane, text]),
       now: () => 99,
       screen: async (pane, lines) => (read.push([pane, lines]), 'line one   \n$ cargo test\nok\n\n\n'),
+      avatar: async () => undefined,
     };
     return { deps, sent, posts, read };
   };
@@ -329,6 +341,45 @@ describe('handle', () => {
       expect((await handle({ method: 'GET', path: '/v1/tabs/8/screen', query: {}, auth }, deps)).status).toBe(404);
       expect((await handle({ method: 'GET', path: '/v1/tabs/3/screen', query: {} }, deps)).status).toBe(401);
       expect(read).toEqual([]);
+    });
+  });
+
+  describe('org pictures', () => {
+    const png = new Uint8Array([137, 80, 78, 71]);
+    const withOrgs = () => {
+      const made = setup();
+      const asked: string[] = [];
+      made.deps.tabs = () => [{ pane: 3, name: 'gadget', cwd: '/g', claude: true, org: 'acme' }];
+      made.deps.avatar = async (org) => (asked.push(org), org === 'acme' ? png : undefined);
+      return { ...made, asked };
+    };
+
+    test('the picture of an org one of the tabs is in', async () => {
+      const { deps } = withOrgs();
+      expect(await handle({ method: 'GET', path: '/v1/orgs/acme/avatar', query: {}, auth }, deps))
+        .toEqual({ status: 200, body: png, type: 'image/png' });
+    });
+
+    test('a person\'s picture is often a JPEG, and says so', async () => {
+      const { deps } = withOrgs();
+      const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+      deps.avatar = async () => jpeg;
+      expect(await handle({ method: 'GET', path: '/v1/orgs/acme/avatar', query: {}, auth }, deps))
+        .toEqual({ status: 200, body: jpeg, type: 'image/jpeg' });
+    });
+
+    test('no other org: the bridge is no proxy for GitHub', async () => {
+      const { deps, asked } = withOrgs();
+      for (const org of ['other', 'ACME-not', '..', 'a%2Fb'])
+        expect((await handle({ method: 'GET', path: `/v1/orgs/${org}/avatar`, query: {}, auth }, deps)).status).toBe(404);
+      expect(asked).toEqual([]);
+    });
+
+    test('none to be had is a 404; no token is a 401', async () => {
+      const { deps } = withOrgs();
+      deps.avatar = async () => undefined;
+      expect((await handle({ method: 'GET', path: '/v1/orgs/acme/avatar', query: {}, auth }, deps)).status).toBe(404);
+      expect((await handle({ method: 'GET', path: '/v1/orgs/acme/avatar', query: {} }, deps)).status).toBe(401);
     });
   });
 
@@ -649,6 +700,7 @@ describe('local page listener', () => {
         watched: (pane) => watched.has(pane),
         watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)),
         screen: async () => 'secret screen',
+        avatar: async () => undefined,
       },
     };
     return { deps, sent, watched };
@@ -800,5 +852,42 @@ describe('update drafts', () => {
     expect(reloaded.last(['https://x/issues/1'])?.at).toBe(5);
     expect(reloaded.last(['https://y/issues/3'])).toBeUndefined();
     expect(Updates.from('not json').last(['https://x/issues/1'])).toBeUndefined();
+  });
+});
+
+describe('cachedAvatar', () => {
+  const day = 86_400_000;
+  const io = (saved?: { at: number; png: Uint8Array }, fetched?: Uint8Array) => {
+    const log: string[] = [];
+    let kept = saved;
+    return {
+      log,
+      kept: () => kept,
+      io: {
+        now: () => 10 * day,
+        read: async () => kept,
+        write: async (png: Uint8Array) => void ((kept = { at: 10 * day, png }), log.push('write')),
+        fetch: async (url: string) => (log.push(url), fetched),
+      },
+    };
+  };
+  const old = new Uint8Array([1]), fresh = new Uint8Array([2]);
+
+  test('a picture under a week old is used as it is', async () => {
+    const { io: deps, log } = io({ at: 5 * day, png: old }, fresh);
+    expect(await cachedAvatar('acme', deps)).toEqual(old);
+    expect(log).toEqual([]);
+  });
+
+  test('none, or one over a week old, is fetched from GitHub and kept', async () => {
+    const { io: deps, log } = io({ at: 2 * day, png: old }, fresh);
+    expect(await cachedAvatar('acme', deps)).toEqual(fresh);
+    expect(log).toEqual(['https://github.com/acme.png?size=128', 'write']);
+    expect(await cachedAvatar('acme', io(undefined, fresh).io)).toEqual(fresh);
+  });
+
+  test('GitHub out of reach: an old picture beats none', async () => {
+    expect(await cachedAvatar('acme', io({ at: 2 * day, png: old }, undefined).io)).toEqual(old);
+    expect(await cachedAvatar('acme', io(undefined, undefined).io)).toBeUndefined();
   });
 });

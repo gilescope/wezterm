@@ -8,35 +8,38 @@ export type Verdict = 'boring' | 'land';
 /** The main tab whose checkout is on a branch: where a pull request is being worked on. */
 export type Checkout = { pane: number; repo: string; branch: string };
 
-const FIELDS = `number title url isDraft updatedAt headRefName reviewDecision repository { nameWithOwner }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
-
-/** The two lists, asked as separate calls: together they outrun GitHub's ~10 s gateway (a 502).
- *  Review requests are the ones naming me, not my teams: those run to hundreds. */
-export const PR_QUERIES = {
-  mine: 'is:pr is:open author:@me archived:false',
-  review: 'is:pr is:open user-review-requested:@me archived:false',
-};
-export const prQuery = (search: string) =>
-  `query { s: search(query: "${search}", type: ISSUE, first: 25) { nodes { ... on PullRequest { ${FIELDS} } } } }`;
+/** Asked of the local git-bug server (`git-bug webui --root ~/git/org1/direct`), the one
+ *  process that talks to GitHub: every repository at once, answered from its own store, so
+ *  the list works offline and costs GitHub nothing. `live` is its cached current state. */
+export const GITBUG_QUERY = `{ githubViewer repositories(first: 1000) { nodes { name
+  allBugs(query: "kind:pr status:open status:draft", first: 1000) { nodes {
+    title status originUrl headRef lastEdit author { login }
+    live { reviewRequests reviewDecision checks isDraft updatedAt } } } } } }`;
 
 const CHECKS: Record<string, Checks> = { SUCCESS: 'pass', FAILURE: 'fail', ERROR: 'fail', PENDING: 'pending', EXPECTED: 'pending' };
 
-// biome-ignore lint/suspicious/noExplicitAny: GitHub's answer, read defensively
-export function parsePrs(answer: any): Pr[] {
-  const seen = new Map<string, Pr>();
-  for (const [list, mine] of [['mine', true], ['review', false]] as const) {
-    for (const node of answer?.data?.[list]?.nodes ?? []) {
-      if (!node?.url || seen.has(node.url)) continue;
-      const state = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state;
-      seen.set(node.url, {
-        repo: node.repository?.nameWithOwner ?? '', number: node.number, title: node.title ?? '', url: node.url, draft: Boolean(node.isDraft),
-        checks: CHECKS[state] ?? 'none', review: node.reviewDecision ?? '', updated: Date.parse(node.updatedAt) || 0,
-        branch: node.headRefName ?? '', mine,
+/** Mine, and those whose review is requested from me by name (team requests run to hundreds).
+ *  Without the viewer's login nothing is mine, so the answer is empty rather than everyone's. */
+// biome-ignore lint/suspicious/noExplicitAny: the server's answer, read defensively
+export function parseGitBug(answer: any): Pr[] {
+  const me = answer?.data?.githubViewer;
+  if (!me) return [];
+  const prs: Pr[] = [];
+  for (const repo of answer.data.repositories?.nodes ?? []) {
+    for (const bug of repo?.allBugs?.nodes ?? []) {
+      const url: string = bug?.originUrl ?? '';
+      const number = Number(/\/pull\/(\d+)$/.exec(url)?.[1]);
+      const live = bug.live ?? {};
+      const mine = bug.author?.login === me;
+      if (!number || !(mine || (live.reviewRequests ?? []).includes(me))) continue;
+      prs.push({
+        repo: repo.name, number, title: bug.title ?? '', url, draft: bug.status === 'DRAFT' || Boolean(live.isDraft),
+        checks: CHECKS[live.checks] ?? 'none', review: live.reviewDecision ?? '',
+        updated: Date.parse(live.updatedAt ?? bug.lastEdit) || 0, branch: (bug.headRef ?? '').replace(/^refs\/heads\//, ''), mine,
       });
     }
   }
-  return [...seen.values()];
+  return prs;
 }
 
 /** To triage first (it wants a look), then the ones to land, then the boring; newest first in each. */

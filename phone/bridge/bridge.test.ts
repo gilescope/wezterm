@@ -9,7 +9,7 @@ import { Posts, headlines } from './posts';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
 import { cachedAvatar } from './avatars';
-import { Verdicts, parsePrs, triaged } from './prs';
+import { GITBUG_QUERY, Verdicts, parseGitBug, triaged } from './prs';
 import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 import { Journal, announcedPost, lastAnnounced } from './announced';
@@ -933,26 +933,40 @@ describe('cachedAvatar', () => {
 });
 
 describe('pull request triage', () => {
-  const node = (n: number, extra: Record<string, unknown> = {}) => ({
-    number: n, title: `t${n}`, url: `https://github.com/acme/widget/pull/${n}`, isDraft: false, updatedAt: `2026-12-0${n}T00:00:00Z`,
-    headRefName: `b${n}`, reviewDecision: null, repository: { nameWithOwner: 'acme/widget' },
-    commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] }, ...extra,
+  const bug = (n: number, extra: Record<string, unknown> = {}, live: Record<string, unknown> | null = {}) => ({
+    title: `t${n}`, status: 'OPEN', originUrl: `https://github.com/acme/widget/pull/${n}`, headRef: `refs/heads/b${n}`,
+    lastEdit: `2026-11-0${n}T00:00:00Z`, author: { login: 'someone' }, ...extra,
+    live: live && { reviewRequests: [], reviewDecision: null, checks: 'SUCCESS', isDraft: false, updatedAt: `2026-12-0${n}T00:00:00Z`, ...live },
   });
+  const answer = (...nodes: unknown[]) => ({ data: { githubViewer: 'me', repositories: { nodes: [{ name: 'acme/widget', allBugs: { nodes } }, { name: 'acme/empty', allBugs: { nodes: [] } }] } } });
 
-  test('GitHub\'s search answer becomes plain pull requests, mine and those asking for my review, once each', () => {
-    const prs = parsePrs({ data: {
-      mine: { nodes: [node(1, { isDraft: true, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }), node(2)] },
-      review: { nodes: [node(2), node(3, { reviewDecision: 'APPROVED', commits: { nodes: [{ commit: { statusCheckRollup: null } }] } })] },
-    } });
+  test('the git-bug server\'s answer becomes my pull requests and those asking for my review', () => {
+    const prs = parseGitBug(answer(
+      bug(1, { status: 'DRAFT', author: { login: 'me' } }, { checks: 'FAILURE' }),
+      bug(2, {}, { reviewRequests: ['me', 'acme/team'] }),
+      bug(3, {}, { reviewDecision: 'APPROVED', checks: null, reviewRequests: ['acme/team'] }),
+      bug(4, { author: { login: 'me' }, headRef: 'b4' }, null),
+    ));
     expect(prs).toEqual([
       { repo: 'acme/widget', number: 1, title: 't1', url: 'https://github.com/acme/widget/pull/1', draft: true, checks: 'fail', review: '',
         updated: Date.parse('2026-12-01T00:00:00Z'), branch: 'b1', mine: true },
       { repo: 'acme/widget', number: 2, title: 't2', url: 'https://github.com/acme/widget/pull/2', draft: false, checks: 'pass', review: '',
-        updated: Date.parse('2026-12-02T00:00:00Z'), branch: 'b2', mine: true },
-      { repo: 'acme/widget', number: 3, title: 't3', url: 'https://github.com/acme/widget/pull/3', draft: false, checks: 'none', review: 'APPROVED',
-        updated: Date.parse('2026-12-03T00:00:00Z'), branch: 'b3', mine: false },
+        updated: Date.parse('2026-12-02T00:00:00Z'), branch: 'b2', mine: false },
+      { repo: 'acme/widget', number: 4, title: 't4', url: 'https://github.com/acme/widget/pull/4', draft: false, checks: 'none', review: '',
+        updated: Date.parse('2026-11-04T00:00:00Z'), branch: 'b4', mine: true },
     ]);
-    expect(parsePrs({ errors: [{ message: 'nope' }] })).toEqual([]);
+  });
+
+  test('no viewer login, or an error, is no pull requests rather than everyone\'s', () => {
+    const noViewer = answer(bug(1, { author: { login: '' } }));
+    noViewer.data.githubViewer = '';
+    expect(parseGitBug(noViewer)).toEqual([]);
+    expect(parseGitBug({ errors: [{ message: 'nope' }] })).toEqual([]);
+  });
+
+  test('one query asks every repository for open and draft pull requests', () => {
+    expect(GITBUG_QUERY).toContain('kind:pr status:open status:draft');
+    expect(GITBUG_QUERY).toContain('githubViewer');
   });
 
   test('to triage first, then the ones to land, then the boring; newest first within each', () => {

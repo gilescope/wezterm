@@ -14,7 +14,7 @@ import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
 import { type Post, Posts } from './posts';
-import { type Checkout, PR_QUERIES, type Pr, Verdicts, parsePrs, prQuery } from './prs';
+import { type Checkout, GITBUG_QUERY, type Pr, Verdicts, parseGitBug } from './prs';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
@@ -33,6 +33,8 @@ const MODEL = env.TABFEED_MODEL ?? 'haiku';
 const WEZTERM = env.TABFEED_WEZTERM ?? 'wezterm';
 // Where `announcer` journals what it said (its state dir; see announcer's queue.rs).
 const SAID = env.TABFEED_SAID ?? join(env.XDG_RUNTIME_DIR ?? join(homedir(), '.local/state'), 'announcer/said.jsonl');
+// The git-bug server (launchd com.gilescope.git-bug-webui) that holds every PR offline.
+const GITBUG = env.TABFEED_GITBUG ?? 'http://127.0.0.1:8645/graphql';
 const CLAUDE = env.TABFEED_CLAUDE ?? join(homedir(), '.local/bin/claude');
 
 const path = (name: string) => join(STATE, name);
@@ -186,14 +188,16 @@ function minuteCache<T>(get: () => Promise<T>): () => Promise<T> {
 }
 
 const prs = minuteCache(async (): Promise<Pr[]> => {
-  try {
-    const ask = (search: string) => run(['gh', 'api', 'graphql', '-f', `query=${prQuery(search)}`], undefined, 30_000)
-      .then((out) => JSON.parse(out).data?.s, () => undefined); // no gh, no network, a 502: that list is empty
-    const [mine, review] = await Promise.all([ask(PR_QUERIES.mine), ask(PR_QUERIES.review)]);
-    return parsePrs({ data: { mine, review } });
-  } catch {
-    return [];
-  }
+  // The git-bug server answers from its own store; a failure here never reaches GitHub.
+  const reply = await fetch(GITBUG, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: GITBUG_QUERY }), signal: AbortSignal.timeout(30_000),
+  }).catch((error) => {
+    throw new Error(`git-bug server not answering at ${GITBUG} (${error?.message ?? error}); is launchd's com.gilescope.git-bug-webui running?`);
+  });
+  const answer = await reply.json();
+  if (answer?.errors?.length) throw new Error(`git-bug server at ${GITBUG}: ${answer.errors[0].message}`);
+  return parseGitBug(answer);
 });
 
 /** Each main tab's repo (origin's owner/name) and branch, to find the tab a pull request is worked on in. */

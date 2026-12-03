@@ -234,6 +234,18 @@ struct PrRow: View {
 struct TabsView: View {
     @Environment(Feed.self) private var feed
     @State private var confirmUnpair = false
+    @State private var search = ""
+    @AppStorage("tabsActiveOnly") private var activeOnly = true
+
+    /// Worth a look now: Claude runs in it, it waits on me, or it had news today.
+    private func active(_ tab: TabInfo) -> Bool {
+        tab.claude || tab.latest?.isAsk == true || (tab.latest.map { Date().timeIntervalSince($0.date) < 86_400 } ?? false)
+    }
+
+    private func matches(_ tab: TabInfo) -> Bool {
+        let words = search.trimmingCharacters(in: .whitespaces)
+        return words.isEmpty || [tab.name, tab.cwd, tab.latest?.text ?? ""].contains { $0.localizedCaseInsensitiveContains(words) }
+    }
 
     private static func rank(_ entry: (offset: Int, element: TabInfo)) -> (Int, Int, Int) {
         (entry.element.latest?.isAsk == true ? 1 : 0, entry.element.latest?.id ?? 0, -entry.offset)
@@ -241,7 +253,9 @@ struct TabsView: View {
 
     var body: some View {
         // Tabs waiting on you first, then the freshest news; the quiet ones keep the terminal's order.
-        List(feed.tabs.enumerated().sorted { Self.rank($0) > Self.rank($1) }.map(\.element)) { tab in
+        let shown = feed.tabs.enumerated().sorted { Self.rank($0) > Self.rank($1) }.map(\.element)
+            .filter { (!activeOnly || active($0)) && matches($0) }
+        List(shown) { tab in
             NavigationLink(value: tab.pane) {
                 HStack(alignment: .top, spacing: 12) {
                     Badge(name: tab.name, pane: tab.pane)
@@ -271,6 +285,22 @@ struct TabsView: View {
         .listStyle(.plain)
         .safeAreaInset(edge: .top) { ProblemBar() }
         .refreshable { await feed.refresh() }
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, folder or news")
+        .safeAreaInset(edge: .top) {
+            Picker("Show", selection: $activeOnly) {
+                Text("Active · \(feed.tabs.filter(active).count)").tag(true)
+                Text("All · \(feed.tabs.count)").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.bottom, 6)
+            .background(.bar)
+        }
+        .overlay {
+            if shown.isEmpty && !feed.tabs.isEmpty {
+                ContentUnavailableView.search(text: search.isEmpty ? "active tabs" : search)
+            }
+        }
         .navigationTitle("Tabs")
         .navigationDestination(for: Int.self) { ThreadView(pane: $0) }
         .toolbar {

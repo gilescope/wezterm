@@ -14,6 +14,12 @@ struct Post: Codable, Identifiable, Equatable {
 
     /// Set when the tab stopped to wait on its owner: a question, a choice, a permission.
     var asks: Bool?
+    /// Set on a line the tab said aloud through `announcer`, at that level.
+    var level: String?
+
+    enum Said: String { case ok, warn, err, run }
+    /// The level of a line said aloud; nil for anything else. An unknown level reads as ok.
+    var said: Said? { level.map { Said(rawValue: $0) ?? .ok } }
 
     static let reactions = ["👍", "👎", "❤️"]
 

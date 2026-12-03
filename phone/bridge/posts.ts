@@ -1,6 +1,8 @@
 export type Post = { id: number; pane: number; tab: string; text: string; at: number; mine?: boolean; reaction?: string; asks?: true; next?: string;
   /** Headline numbers the summariser read off the tab's text, e.g. tests passing = 56/56. */
   metrics?: Metric[];
+  /** Set on lines said aloud by `announcer`: its level (ok, warn, err, run). */
+  level?: 'ok' | 'warn' | 'err' | 'run';
 };
 export type Metric = { name: string; value: string };
 export type Headline = { name: string; first: string; latest: string; firstAt: number; latestAt: number };

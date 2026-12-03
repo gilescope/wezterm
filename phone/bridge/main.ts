@@ -8,6 +8,7 @@ import { X509Certificate, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { Journal, announcedPost, lastAnnounced } from './announced';
 import { cachedAvatar } from './avatars';
 import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
@@ -30,6 +31,8 @@ const EVERY_MS = Number(env.TABFEED_EVERY ?? 120) * 1000;
 const MIN_NEWS = Number(env.TABFEED_MIN_NEWS ?? 80); // characters; less is a prompt or a spinner
 const MODEL = env.TABFEED_MODEL ?? 'haiku';
 const WEZTERM = env.TABFEED_WEZTERM ?? 'wezterm';
+// Where `announcer` journals what it said (its state dir; see announcer's queue.rs).
+const SAID = env.TABFEED_SAID ?? join(env.XDG_RUNTIME_DIR ?? join(homedir(), '.local/state'), 'announcer/said.jsonl');
 const CLAUDE = env.TABFEED_CLAUDE ?? join(homedir(), '.local/bin/claude');
 
 const path = (name: string) => join(STATE, name);
@@ -297,6 +300,27 @@ async function serve() {
       }
     }, 3000);
   }
+  // Announcements join the feed under the tab that said them. Read whole lines only, by
+  // byte offset, so a multi-byte character is never split; a shrunk file was rotated.
+  const journal = new Journal(lastAnnounced(posts.list(), Date.now()));
+  let offset = 0;
+  setInterval(() => {
+    try {
+      if (!existsSync(SAID) || statSync(SAID).size === offset) return;
+      const bytes = readFileSync(SAID);
+      if (bytes.length < offset) offset = 0;
+      const end = bytes.lastIndexOf(0x0a) + 1;
+      if (end <= offset) return;
+      const said = journal.read(bytes.subarray(offset, end).toString('utf8'));
+      offset = end;
+      if (!said.length) return;
+      const known = tabs();
+      for (const s of said) posts.add(announcedPost(s, known));
+      save();
+    } catch (error) {
+      console.error(`announcements from ${SAID}: ${error instanceof Error ? error.message : error}`);
+    }
+  }, 3000);
   console.log(`tabfeed bridge on ${BIND}:${PORT}; ${tabs().length} main tabs; none is read until the phone opts it in, then its session so far is summarised (looks every ${EVERY_MS / 1000}s)`);
 
   const look = watcher({

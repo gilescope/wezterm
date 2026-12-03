@@ -12,6 +12,7 @@ import { cachedAvatar } from './avatars';
 import { Verdicts, parsePrs, triaged } from './prs';
 import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
+import { Journal, announcedPost, lastAnnounced } from './announced';
 
 describe('mainTabs', () => {
   const file = [
@@ -967,5 +968,37 @@ describe('pull request triage', () => {
     verdicts.set('u1', 'land', 7);
     expect(Verdicts.from(verdicts.dump()).get('u1')).toBe('land');
     expect(Verdicts.from('{').get('u1')).toBeUndefined();
+  });
+});
+
+describe('announcements', () => {
+  const line = (at: number, pane: number | null, text: string, level = 'ok') => JSON.stringify({ at, level, pane, text });
+
+  test('complete lines after `since` become announcements; a partial line waits', () => {
+    const journal = new Journal(100);
+    const first = journal.read(`${line(100, 3, 'old')}\n${line(101, 3, 'Node tests pass.')}\n{"at":102,`);
+    expect(first).toEqual([{ at: 101, level: 'ok', pane: 3, text: 'Node tests pass.' }]);
+    expect(journal.read(`"level":"err","pane":4,"text":"red"}\n`)).toEqual([{ at: 102, level: 'err', pane: 4, text: 'red' }]);
+    expect(journal.since).toBe(102);
+  });
+
+  test('lines with no pane, bad JSON or an unknown level are skipped', () => {
+    const journal = new Journal(0);
+    const got = journal.read([line(1, null, 'no tab'), 'not json', line(2, 1, 'x', 'shout'), line(3, 1, 'kept', 'warn'), ''].join('\n'));
+    expect(got.map((s) => s.text)).toEqual(['kept']);
+  });
+
+  test('a post carries the level and the tab name, else the pane number', () => {
+    const tabs = [{ pane: 3, name: 'wezterm3', path: '/x', claude: undefined }];
+    expect(announcedPost({ at: 5, level: 'warn', pane: 3, text: 'hi' }, tabs as any)).toEqual({ pane: 3, tab: 'wezterm3', at: 5, text: 'hi', level: 'warn' });
+    expect(announcedPost({ at: 5, level: 'ok', pane: 9, text: 'hi' }, tabs as any).tab).toBe('pane 9');
+  });
+
+  test('a restarted bridge resumes after the newest announcement it posted', () => {
+    const posts = new Posts();
+    posts.add({ pane: 1, tab: 't', text: 'summary', at: 900 });
+    posts.add({ pane: 1, tab: 't', text: 'said', at: 500, level: 'ok' });
+    expect(lastAnnounced(posts.list(), 42)).toBe(500);
+    expect(lastAnnounced([], 42)).toBe(42);
   });
 });

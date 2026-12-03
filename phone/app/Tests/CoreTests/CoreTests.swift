@@ -89,6 +89,12 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(merged.map(\.id), [4, 3, 2, 1])
     }
 
+    func testALineSaidAloudIsMarkedWithItsLevel() throws {
+        let json = #"{"posts":[{"id":2,"pane":3,"tab":"a","text":"Tests pass.","at":0,"level":"warn"},{"id":1,"pane":3,"tab":"a","text":"news","at":0}]}"#
+        let posts = try JSONDecoder().decode(PostList.self, from: Data(json.utf8)).posts
+        XCTAssertEqual(posts.map(\.said), [.warn, nil])
+    }
+
     func testAgeReadsShort() {
         let now = Date(timeIntervalSince1970: 100_000)
         func age(_ seconds: Double) -> String { Post.age(of: now.addingTimeInterval(-seconds), now: now) }

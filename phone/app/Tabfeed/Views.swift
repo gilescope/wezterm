@@ -88,6 +88,11 @@ struct PostRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(post.tab).font(.headline)
                     if post.isMine { Text("you wrote").font(.subheadline).foregroundStyle(.secondary) }
+                    if let said = post.said {
+                        Label("said", systemImage: said == .err ? "speaker.slash" : "speaker.wave.2")
+                            .font(.subheadline)
+                            .foregroundStyle(said == .err ? .red : said == .warn ? .orange : .secondary)
+                    }
                     Spacer()
                     Text(Post.age(of: post.date)).font(.subheadline).foregroundStyle(.secondary)
                 }

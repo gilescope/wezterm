@@ -432,7 +432,8 @@
         const time = el('time', '', clock(post.at)); time.title = age(post.at);
         const said = el('p', '', post.text);
         if (post.reaction) said.append(el('span', 'react', post.reaction));
-        item.append(time, el('span', 'mark', post.mine ? '▸' : post.asks ? '⚠︎' : '◈'), said);
+        const mark = post.mine ? '▸' : post.asks ? '⚠︎' : { warn: '⚠︎', err: '✗', run: '⟳', ok: '◈' }[post.level] ?? '◈';
+        item.append(time, el('span', 'mark', mark), said);
         if (post.next && !post.asks) item.append(el('span', 'then', `▸ ${post.next}`));
         return item;
       }));

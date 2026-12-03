@@ -99,23 +99,26 @@ struct FeedView: View {
                 ContentUnavailableView("Nothing yet", systemImage: "text.bubble",
                                        description: Text("Nothing is read until you switch a tab on: open Tabs, pick one, and turn on Summarise."))
             }
-            // Tabs stopped on a question come first: they make no progress until answered.
+            // Read like a chat, as a tab's thread and terminal are: newest at the bottom, where it
+            // opens. Tabs stopped on a question come last, nearest the thumb: they make no
+            // progress until answered.
             let waiting = Post.waiting(feed.posts)
+            Section(waiting.isEmpty ? "" : "Recent") {
+                ForEach(feed.posts.filter { post in !waiting.contains { $0.id == post.id } }.reversed()) { post in
+                    NavigationLink(value: post.pane) { PostRow(post: post) }
+                }
+            }
             if !waiting.isEmpty {
                 Section("Waiting on you") {
-                    ForEach(waiting) { post in
+                    ForEach(waiting.reversed()) { post in
                         NavigationLink(value: post.pane) { PostRow(post: post) }
                             .listRowBackground(Color.orange.opacity(0.12))
                     }
                 }
             }
-            Section(waiting.isEmpty ? "" : "Latest") {
-                ForEach(feed.posts.filter { post in !waiting.contains { $0.id == post.id } }) { post in
-                    NavigationLink(value: post.pane) { PostRow(post: post) }
-                }
-            }
         }
         .listStyle(.plain)
+        .defaultScrollAnchor(.bottom)
         .safeAreaInset(edge: .top) { ProblemBar() }
         .refreshable { await feed.refresh() }
         .navigationTitle("Feed")

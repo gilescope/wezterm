@@ -417,7 +417,7 @@ struct TerminalView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            TerminalText(text: screen?.text ?? "",
+            TerminalText(text: Screen.asText(screen?.text ?? ""),
                          fontSize: Screen.fittingFontSize(width: geometry.size.width - 32, columns: screen?.columns ?? 0),
                          zoom: $zoom, following: $following)
         }

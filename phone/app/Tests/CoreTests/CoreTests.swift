@@ -135,4 +135,14 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(prs[0].label, "w 7")
         XCTAssertEqual(prs[0].id, "https://github.com/acme/w/pull/7")
     }
+
+    func testTerminalSymbolsAreDrawnAsTextNotEmoji() {
+        let vs15 = "\u{FE0E}"
+        // Claude Code's step bullet, a pause sign and a warning: text, as the terminal draws them.
+        XCTAssertEqual(Screen.asText("\u{23FA} Bash"), "\u{23FA}\(vs15) Bash")
+        XCTAssertEqual(Screen.asText("\u{23F8} \u{26A0} x"), "\u{23F8}\(vs15) \u{26A0}\(vs15) x")
+        // Already chosen either way: left alone. Digits, #, * and real emoji are untouched.
+        XCTAssertEqual(Screen.asText("\u{26A0}\u{FE0F} \u{26A0}\(vs15)"), "\u{26A0}\u{FE0F} \u{26A0}\(vs15)")
+        XCTAssertEqual(Screen.asText("# 1 * 😀 ✻ ⎿ plain"), "# 1 * 😀 ✻ ⎿ plain")
+    }
 }

@@ -74,6 +74,23 @@ struct Screen: Codable, Equatable {
     /// The widest line, in characters.
     var columns: Int { text.split(separator: "\n", omittingEmptySubsequences: false).map(\.count).max() ?? 0 }
 
+    /// `text` with every symbol that has an emoji form, but is text by default, pinned to its
+    /// text form (U+FE0E). A terminal draws ⏺ as a dot; iOS, finding no glyph in the font,
+    /// would borrow the colour emoji, a button in a bevelled box.
+    static func asText(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        let scalars = Array(text.unicodeScalars)
+        for (index, scalar) in scalars.enumerated() {
+            out.append(scalar)
+            let next = index + 1 < scalars.count ? scalars[index + 1].value : 0
+            let chosen = next == 0xFE0E || next == 0xFE0F
+            if scalar.value > 0x7F, scalar.properties.isEmoji, !scalar.properties.isEmojiPresentation, !chosen {
+                out.append(Unicode.Scalar(0xFE0E)!)
+            }
+        }
+        return String(out)
+    }
+
     /// The point size at which `columns` monospaced characters fill `width`, kept readable:
     /// below 6 pt it scrolls sideways instead, and a narrow screen is never blown up past 16.
     static func fittingFontSize(width: Double, columns: Int) -> Double {

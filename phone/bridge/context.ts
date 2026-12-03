@@ -4,10 +4,14 @@ import type { Tab } from './tabs';
 export type StackEntry = { name: string; status: string; path: string; why?: string; doing?: string; branch?: string; ref?: string; next?: string };
 
 /** What a tab is for, at a glance. Only `cwd` is certain; the rest is there when known. */
-export type Context = { cwd: string; branch?: string; name?: string; status?: string; why?: string; doing?: string; ref?: string; next?: string; nextFrom?: string };
+export type Context = { cwd: string; branch?: string; name?: string; status?: string; why?: string; doing?: string; ref?: string; next?: string; nextFrom?: string;
+  /** The branch's pull request, and the issues the work is for: what a progress update may be posted to. */
+  pr?: { url: string; state: string }; issues?: string[] };
 
 /** A pull request, boiled down to what decides the next action. */
 export type PrState = { state: string; draft: boolean; review: string; failing: number; pending: number };
+/** A pull request found on GitHub: its state, address and the issues it says it closes. */
+export type FoundPr = PrState & { url: string; issues?: string[] };
 
 /** The next action a pull request implies, in the order things block: red CI before
  *  review, review before merge. "Yours:" marks one only the owner can take. */
@@ -30,8 +34,9 @@ export type ContextIo = {
   branch: (cwd: string) => Promise<string | undefined>;
   /** The text of every stack file. */
   stacks: () => Promise<string[]>;
-  /** The state of the pull request at this address; undefined when it cannot be had. */
-  pr: (url: string) => Promise<PrState | undefined>;
+  /** The pull request at this address, or for this branch of the checkout at `cwd`;
+   *  undefined when there is none or it cannot be had. */
+  pr: (target: string, cwd: string) => Promise<FoundPr | undefined>;
 };
 
 export function parseStack(text: string): StackEntry[] {
@@ -58,6 +63,9 @@ export function parseStack(text: string): StackEntry[] {
   return entries;
 }
 
+const ISSUE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+/g;
+const PULL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
+
 export async function contextOf(tab: Tab, io: ContextIo): Promise<Context> {
   const short = (path: string) => (path === io.home || path.startsWith(`${io.home}/`) ? `~${path.slice(io.home.length)}` : path);
   const context: Context = { cwd: short(tab.cwd.replace(/\/+$/, '') || '/') };
@@ -68,11 +76,23 @@ export async function contextOf(tab: Tab, io: ContextIo): Promise<Context> {
   context.branch = branch;
   // Checkout and branch must both match: another branch's purpose would be a wrong banner.
   const entry = (await io.stacks()).flatMap(parseStack).find((e) => e.path === short(top) && e.branch === branch);
-  if (!entry) return context;
-  const { name, status, why, doing, ref, next } = entry;
-  const found: Context = { ...context, name, status, ...(why && { why }), ...(doing && { doing }), ...(ref && { ref }) };
+  const found: Context = { ...context };
+  if (entry) {
+    const { name, status, why, doing, ref } = entry;
+    Object.assign(found, { name, status }, why && { why }, doing && { doing }, ref && { ref });
+  }
+  // The entry's pull request, else the branch's own. The default branch has none of its own.
+  const ref = entry?.ref && PULL.test(entry.ref) ? entry.ref : undefined;
+  const target = ref ?? (['main', 'master'].includes(branch) ? undefined : branch);
+  const pr = target ? await io.pr(target, tab.cwd) : undefined;
+  if (pr) found.pr = { url: pr.url, state: pr.state };
+  const issues = [...new Set([
+    ...(entry?.ref?.match(ISSUE) ?? []),
+    ...(pr?.issues ?? []),
+    ...`${entry?.why ?? ''} ${entry?.doing ?? ''}`.match(ISSUE) ?? [],
+  ])];
+  if (issues.length) found.issues = issues;
   // A next action someone wrote down wins; else an open pull request implies one.
-  if (next) return { ...found, next, nextFrom: 'stack entry' };
-  const pr = ref && /\/pull\/\d+/.test(ref) ? await io.pr(ref) : undefined;
+  if (entry?.next) return { ...found, next: entry.next, nextFrom: 'stack entry' };
   return pr ? { ...found, next: nextFromPr(pr), nextFrom: 'pull request' } : found;
 }

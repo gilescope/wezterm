@@ -177,6 +177,8 @@ struct TabsView: View {
 /// One tab as a conversation: its posts on the left, what you sent on the right.
 struct ThreadView: View {
     @Environment(Feed.self) private var feed
+    // Compact height is a phone on its side: the screen is for reading, the switch can wait.
+    @Environment(\.verticalSizeClass) private var height
     let pane: Int
     private var tab: TabInfo? { feed.tabs.first { $0.pane == pane } }
 
@@ -198,7 +200,7 @@ struct ThreadView: View {
         .safeAreaInset(edge: .top) {
             VStack(spacing: 0) {
                 ProblemBar()
-                if let tab { watchSwitch(tab) }
+                if let tab, height != .compact { watchSwitch(tab) }
             }
         }
         .safeAreaInset(edge: .bottom) { Composer(pane: pane) }

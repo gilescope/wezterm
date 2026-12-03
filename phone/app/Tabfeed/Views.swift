@@ -265,13 +265,14 @@ struct Composer: View {
     }
 }
 
-/// The tab's whole terminal, screen and scrollback, for reading: turned sideways, monospaced,
-/// sized so the widest line fits, following the bottom as it grows. Pinch to zoom.
+/// The tab's whole terminal, screen and scrollback, for reading: monospaced, sized so the
+/// widest line fits, following the bottom as it grows. Pinch or − / + to zoom; it turns with the phone.
 struct TerminalView: View {
     @Environment(Feed.self) private var feed
     let pane: Int
     @State private var screen: Screen?
-    @State private var zoom = 1.0
+    // On top of the size that fits the widest line; kept between visits.
+    @AppStorage("terminalZoom") private var zoom = 1.0
     @GestureState private var pinch = 1.0
     @State private var following = true
 
@@ -299,7 +300,8 @@ struct TerminalView: View {
                     if following { proxy.scrollTo("bottom", anchor: .bottomLeading) }
                 }
             }
-            .gesture(MagnifyGesture()
+            // Simultaneous: the scroll view would otherwise take the pinch for itself.
+            .simultaneousGesture(MagnifyGesture()
                 .updating($pinch) { value, pinch, _ in pinch = value.magnification }
                 .onEnded { zoom = min(4, max(0.4, zoom * $0.magnification)) })
         }
@@ -313,6 +315,10 @@ struct TerminalView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            Button { zoom = max(0.4, zoom / 1.15) } label: { Image(systemName: "minus.magnifyingglass") }
+                .accessibilityLabel("Smaller text")
+            Button { zoom = min(4, zoom * 1.15) } label: { Image(systemName: "plus.magnifyingglass") }
+                .accessibilityLabel("Larger text")
             Button { following.toggle() } label: {
                 Image(systemName: following ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
             }
@@ -324,13 +330,6 @@ struct TerminalView: View {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        .onAppear { turn(.landscapeRight) }
-        .onDisappear { turn(.portrait) }
-    }
-
-    private func turn(_ orientations: UIInterfaceOrientationMask) {
-        guard let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientations)) { _ in }
     }
 }
 

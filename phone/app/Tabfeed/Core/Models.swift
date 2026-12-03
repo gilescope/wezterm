@@ -81,3 +81,29 @@ struct Screen: Codable, Equatable {
         return min(16, max(6, width / (0.6 * Double(columns))))
     }
 }
+
+/// A pull request to triage: mine, or one asking for my review.
+struct Pr: Codable, Identifiable, Equatable {
+    enum Verdict: String, Codable { case boring, land }
+    var repo: String
+    var number: Int
+    var title: String
+    var url: String
+    var draft: Bool
+    /// pass, fail, pending or none.
+    var checks: String
+    /// GitHub's review decision: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or empty.
+    var review: String
+    var updated: Double
+    var branch: String
+    var mine: Bool
+    var verdict: Verdict?
+    /// The main tab working on its branch, if one is.
+    var pane: Int?
+
+    var id: String { url }
+    /// Short enough for a row: the repo's own name and the number.
+    var label: String { "\(repo.split(separator: "/").last.map(String.init) ?? repo) \(number)" }
+}
+
+struct PrList: Codable { var prs: [Pr] }

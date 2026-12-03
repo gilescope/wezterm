@@ -13,6 +13,7 @@ import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
 import { type Post, Posts } from './posts';
+import { type Checkout, PR_QUERIES, type Pr, Verdicts, parsePrs, prQuery } from './prs';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
@@ -172,11 +173,43 @@ function avatar(org: string): Promise<Uint8Array | undefined> {
   });
 }
 
+/** The answer of `get`, kept a minute: the phone asks every few seconds, GitHub need not hear it. */
+function minuteCache<T>(get: () => Promise<T>): () => Promise<T> {
+  let kept: { at: number; value: Promise<T> } | undefined;
+  return () => {
+    if (!kept || Date.now() - kept.at > 60_000) kept = { at: Date.now(), value: get() };
+    return kept.value;
+  };
+}
+
+const prs = minuteCache(async (): Promise<Pr[]> => {
+  try {
+    const ask = (search: string) => run(['gh', 'api', 'graphql', '-f', `query=${prQuery(search)}`], undefined, 30_000)
+      .then((out) => JSON.parse(out).data?.s, () => undefined); // no gh, no network, a 502: that list is empty
+    const [mine, review] = await Promise.all([ask(PR_QUERIES.mine), ask(PR_QUERIES.review)]);
+    return parsePrs({ data: { mine, review } });
+  } catch {
+    return [];
+  }
+});
+
+/** Each main tab's repo (origin's owner/name) and branch, to find the tab a pull request is worked on in. */
+const checkouts = minuteCache(async (): Promise<Checkout[]> => {
+  const found = await Promise.all(tabs().map(async (tab) => {
+    const git = (...args: string[]) => run(['git', '-C', tab.cwd, ...args]).then((out) => out.trim(), () => '');
+    const [origin, branch] = await Promise.all([git('remote', 'get-url', 'origin'), git('branch', '--show-current')]);
+    const repo = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(origin)?.[1];
+    return repo && branch ? [{ pane: tab.pane, repo, branch }] : [];
+  }));
+  return found.flat();
+});
+
 async function serve() {
   const { token, localToken, cert, key } = await identity();
   const parent = parentPid(process.argv.slice(2));
   const posts = existsSync(path('posts.json')) ? Posts.from(readFileSync(path('posts.json'), 'utf8')) : new Posts();
   const save = () => writePrivate('posts.json', posts.dump());
+  const verdicts = existsSync(path('verdicts.json')) ? Verdicts.from(readFileSync(path('verdicts.json'), 'utf8')) : new Verdicts();
   const updates = existsSync(path('updates.json')) ? Updates.from(readFileSync(path('updates.json'), 'utf8')) : new Updates();
   // Opt-in, per tab, from the phone. Kept in memory only: a restarted bridge reads nothing
   // until asked again (pane numbers are also reused, so a saved choice could hit another tab).
@@ -188,7 +221,7 @@ async function serve() {
 
   const api = {
     token, tabs, posts, send, now: Date.now,
-    avatar,
+    avatar, prs, verdicts, checkouts,
     screen: (pane: number, lines: number) => run(wez('get-text', '--pane-id', String(pane), '--start-line', String(-lines))),
     watched: (pane: number) => watched.has(pane),
     watch: (pane: number, on: boolean) => {
@@ -218,7 +251,10 @@ async function serve() {
       maxRequestBodySize: 16 * 1024,
       async fetch(request) {
         const reply = await handle(await asked(request), api).catch(failed);
-        if (request.method === 'POST' && reply.status === 200) save();
+        if (request.method === 'POST' && reply.status === 200) {
+          save();
+          writePrivate('verdicts.json', verdicts.dump());
+        }
         if (reply.type) return new Response(reply.body as Uint8Array, { headers: { 'Content-Type': reply.type, 'Cache-Control': 'max-age=86400' } });
         return Response.json(reply.body, { status: reply.status });
       },

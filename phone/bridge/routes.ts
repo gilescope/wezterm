@@ -1,5 +1,6 @@
 import { tokenMatches } from './auth';
 import { type Posts, headlines } from './posts';
+import { type Checkout, type Pr, type Verdicts, triaged } from './prs';
 import { ORG, type Tab } from './tabs';
 
 export type Request = { method: string; path: string; query: Record<string, string>; auth?: string | null; body?: string };
@@ -17,6 +18,10 @@ export type Deps = {
   screen: (pane: number, lines: number) => Promise<string>;
   /** An org's GitHub picture, as PNG bytes; undefined when there is none to be had. */
   avatar: (org: string) => Promise<Uint8Array | undefined>;
+  /** My open pull requests and those asking for my review; the verdicts given them; the tabs' branches. */
+  prs: () => Promise<Pr[]>;
+  verdicts: Verdicts;
+  checkouts: () => Promise<Checkout[]>;
 };
 
 const MAX_MESSAGE = 4000;
@@ -57,6 +62,25 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
     const lines = Math.min(number(request.query.lines) || SCREEN_LINES, MAX_SCREEN_LINES);
     const text = (await deps.screen(tab.pane, lines)).replace(/[ \t]+$/gm, '').replace(/\n+$/, '');
     return { status: 200, body: { pane: tab.pane, text, at: deps.now() } };
+  }
+
+  if (method === 'GET' && path === '/v1/prs') {
+    const [prs, checkouts] = await Promise.all([deps.prs(), deps.checkouts()]);
+    return { status: 200, body: { prs: triaged(prs, deps.verdicts, checkouts) } };
+  }
+
+  if (method === 'POST' && path === '/v1/prs/verdict') {
+    let asked: { url?: unknown; verdict?: unknown };
+    try {
+      asked = JSON.parse(request.body ?? '');
+    } catch {
+      return fail(400, 'body must be JSON: {"url": "...", "verdict": "boring" | "land" | null}');
+    }
+    const { url, verdict } = asked;
+    if (verdict !== null && verdict !== 'boring' && verdict !== 'land') return fail(400, 'verdict must be "boring", "land" or null');
+    if (typeof url !== 'string' || !(await deps.prs()).some((pr) => pr.url === url)) return fail(400, 'not one of the pull requests listed');
+    deps.verdicts.set(url, verdict, deps.now());
+    return { status: 200, body: { url, verdict } };
   }
 
   // Only the orgs the tabs are in: the bridge is no proxy for fetching anything from GitHub.

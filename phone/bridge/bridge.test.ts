@@ -9,6 +9,7 @@ import { Posts, headlines } from './posts';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
 import { cachedAvatar } from './avatars';
+import { Verdicts, parsePrs, triaged } from './prs';
 import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 
@@ -252,6 +253,9 @@ describe('handle', () => {
       now: () => 99,
       screen: async (pane, lines) => (read.push([pane, lines]), 'line one   \n$ cargo test\nok\n\n\n'),
       avatar: async () => undefined,
+      prs: async () => [],
+      verdicts: new Verdicts(),
+      checkouts: async () => [],
     };
     return { deps, sent, posts, read };
   };
@@ -341,6 +345,38 @@ describe('handle', () => {
       expect((await handle({ method: 'GET', path: '/v1/tabs/8/screen', query: {}, auth }, deps)).status).toBe(404);
       expect((await handle({ method: 'GET', path: '/v1/tabs/3/screen', query: {} }, deps)).status).toBe(401);
       expect(read).toEqual([]);
+    });
+  });
+
+  describe('pull requests', () => {
+    const pr = (n: number, extra = {}) => ({ repo: 'acme/widget', number: n, title: `pr ${n}`, url: `https://github.com/acme/widget/pull/${n}`,
+      draft: false, checks: 'pass', review: '', updated: n, branch: `giles-${n}`, mine: true, ...extra });
+    const withPrs = () => {
+      const made = setup();
+      made.deps.prs = async () => [pr(1), pr(2)];
+      made.deps.verdicts = new Verdicts();
+      return made;
+    };
+    const verdict = (deps: Deps, body: unknown, extra = {}) =>
+      handle({ method: 'POST', path: '/v1/prs/verdict', query: {}, auth, body: JSON.stringify(body), ...extra }, deps);
+
+    test('the list comes with each one\'s verdict, and a pull request\'s own tab when one is on its branch', async () => {
+      const { deps } = withPrs();
+      deps.checkouts = async () => [{ pane: 3, repo: 'acme/widget', branch: 'giles-2' }, { pane: 4, repo: 'other/x', branch: 'giles-1' }];
+      deps.verdicts.set(pr(1).url, 'boring', 5);
+      const reply = await handle({ method: 'GET', path: '/v1/prs', query: {}, auth }, deps);
+      expect((reply.body as any).prs.map((p: any) => [p.number, p.verdict, p.pane])).toEqual([[2, undefined, 3], [1, 'boring', undefined]]);
+    });
+
+    test('a verdict is boring or land, for a pull request in the list; null takes it back', async () => {
+      const { deps } = withPrs();
+      expect((await verdict(deps, { url: pr(2).url, verdict: 'land' })).status).toBe(200);
+      expect(deps.verdicts.get(pr(2).url)).toBe('land');
+      expect((await verdict(deps, { url: pr(2).url, verdict: null })).status).toBe(200);
+      expect(deps.verdicts.get(pr(2).url)).toBeUndefined();
+      for (const body of [{ url: pr(2).url, verdict: 'meh' }, { url: 'https://github.com/evil/x/pull/1', verdict: 'land' }, {}])
+        expect((await verdict(deps, body)).status).toBe(400);
+      expect((await verdict(deps, { url: pr(2).url, verdict: 'land' }, { auth: undefined })).status).toBe(401);
     });
   });
 
@@ -701,6 +737,9 @@ describe('local page listener', () => {
         watch: (pane, on) => void (on ? watched.add(pane) : watched.delete(pane)),
         screen: async () => 'secret screen',
         avatar: async () => undefined,
+        prs: async () => [],
+        verdicts: new Verdicts(),
+        checkouts: async () => [],
       },
     };
     return { deps, sent, watched };
@@ -889,5 +928,44 @@ describe('cachedAvatar', () => {
   test('GitHub out of reach: an old picture beats none', async () => {
     expect(await cachedAvatar('acme', io({ at: 2 * day, png: old }, undefined).io)).toEqual(old);
     expect(await cachedAvatar('acme', io(undefined, undefined).io)).toBeUndefined();
+  });
+});
+
+describe('pull request triage', () => {
+  const node = (n: number, extra: Record<string, unknown> = {}) => ({
+    number: n, title: `t${n}`, url: `https://github.com/acme/widget/pull/${n}`, isDraft: false, updatedAt: `2026-12-0${n}T00:00:00Z`,
+    headRefName: `b${n}`, reviewDecision: null, repository: { nameWithOwner: 'acme/widget' },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] }, ...extra,
+  });
+
+  test('GitHub\'s search answer becomes plain pull requests, mine and those asking for my review, once each', () => {
+    const prs = parsePrs({ data: {
+      mine: { nodes: [node(1, { isDraft: true, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }), node(2)] },
+      review: { nodes: [node(2), node(3, { reviewDecision: 'APPROVED', commits: { nodes: [{ commit: { statusCheckRollup: null } }] } })] },
+    } });
+    expect(prs).toEqual([
+      { repo: 'acme/widget', number: 1, title: 't1', url: 'https://github.com/acme/widget/pull/1', draft: true, checks: 'fail', review: '',
+        updated: Date.parse('2026-12-01T00:00:00Z'), branch: 'b1', mine: true },
+      { repo: 'acme/widget', number: 2, title: 't2', url: 'https://github.com/acme/widget/pull/2', draft: false, checks: 'pass', review: '',
+        updated: Date.parse('2026-12-02T00:00:00Z'), branch: 'b2', mine: true },
+      { repo: 'acme/widget', number: 3, title: 't3', url: 'https://github.com/acme/widget/pull/3', draft: false, checks: 'none', review: 'APPROVED',
+        updated: Date.parse('2026-12-03T00:00:00Z'), branch: 'b3', mine: false },
+    ]);
+    expect(parsePrs({ errors: [{ message: 'nope' }] })).toEqual([]);
+  });
+
+  test('to triage first, then the ones to land, then the boring; newest first within each', () => {
+    const at = (n: number) => ({ repo: 'a/b', number: n, title: '', url: `u${n}`, draft: false, checks: 'pass' as const, review: '', updated: n, branch: '', mine: true });
+    const verdicts = new Verdicts();
+    verdicts.set('u1', 'land', 1);
+    verdicts.set('u3', 'boring', 1);
+    expect(triaged([at(1), at(2), at(3), at(4)], verdicts, []).map((p) => p.number)).toEqual([4, 2, 1, 3]);
+  });
+
+  test('verdicts are kept across a reload, and a damaged file starts empty', () => {
+    const verdicts = new Verdicts();
+    verdicts.set('u1', 'land', 7);
+    expect(Verdicts.from(verdicts.dump()).get('u1')).toBe('land');
+    expect(Verdicts.from('{').get('u1')).toBeUndefined();
   });
 });

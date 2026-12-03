@@ -137,6 +137,100 @@ struct FeedView: View {
     }
 }
 
+/// Pull requests to triage: swipe right to want one landed, left to call it boring.
+struct PrsView: View {
+    @Environment(Feed.self) private var feed
+    @Environment(\.openURL) private var openURL
+    @State private var showBoring = false
+
+    var body: some View {
+        let open = feed.prs.filter { $0.verdict == nil }
+        let land = feed.prs.filter { $0.verdict == .land }
+        let boring = feed.prs.filter { $0.verdict == .boring }
+        List {
+            if feed.prs.isEmpty {
+                ContentUnavailableView("No pull requests", systemImage: "arrow.triangle.pull",
+                                       description: Text("None of yours is open, and none asks for your review."))
+            }
+            if !open.isEmpty { Section("To triage · \(open.count)") { rows(open) } }
+            if !land.isEmpty { Section("Want it landed · \(land.count)") { rows(land) } }
+            if !boring.isEmpty {
+                Section {
+                    if showBoring { rows(boring) }
+                } header: {
+                    Button { showBoring.toggle() } label: {
+                        Label("Boring · \(boring.count)", systemImage: showBoring ? "chevron.down" : "chevron.right")
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .safeAreaInset(edge: .top) { ProblemBar() }
+        .refreshable { await feed.refreshPrs() }
+        .task { await feed.refreshPrs() }
+        .navigationTitle("Pull requests")
+        .navigationDestination(for: Int.self) { ThreadView(pane: $0) }
+    }
+
+    private func rows(_ prs: [Pr]) -> some View {
+        ForEach(prs) { pr in
+            Group {
+                if let pane = pr.pane {
+                    NavigationLink(value: pane) { PrRow(pr: pr) }
+                } else {
+                    Button { if let url = URL(string: pr.url) { openURL(url) } } label: { PrRow(pr: pr) }.tint(.primary)
+                }
+            }
+            .swipeActions(edge: .leading) {
+                Button { Task { await feed.judge(pr, pr.verdict == .land ? nil : .land) } } label: {
+                    Label(pr.verdict == .land ? "Untriage" : "Land it", systemImage: "flag.fill")
+                }
+                .tint(.green)
+            }
+            .swipeActions(edge: .trailing) {
+                Button { Task { await feed.judge(pr, pr.verdict == .boring ? nil : .boring) } } label: {
+                    Label(pr.verdict == .boring ? "Untriage" : "Boring", systemImage: "moon.zzz.fill")
+                }
+                .tint(.gray)
+            }
+        }
+    }
+}
+
+struct PrRow: View {
+    let pr: Pr
+
+    private var checks: (String, Color, String) {
+        switch pr.checks {
+        case "pass": ("checkmark.circle.fill", .green, "CI green")
+        case "fail": ("xmark.circle.fill", .red, "CI red")
+        case "pending": ("clock.fill", .orange, "CI running")
+        default: ("circle.dashed", .secondary, "No CI")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: checks.0).foregroundStyle(checks.1).accessibilityLabel(checks.2)
+                Text(pr.label).font(.subheadline.monospaced()).foregroundStyle(.secondary)
+                if !pr.mine {
+                    Text("review").font(.caption.bold()).padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(.blue.opacity(0.2), in: Capsule())
+                }
+                if pr.draft { Text("draft").font(.caption).foregroundStyle(.secondary) }
+                if pr.review == "APPROVED" { Image(systemName: "hand.thumbsup.fill").foregroundStyle(.green).accessibilityLabel("Approved") }
+                if pr.review == "CHANGES_REQUESTED" { Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(.orange).accessibilityLabel("Changes requested") }
+                Spacer()
+                if pr.pane != nil { Image(systemName: "terminal").foregroundStyle(.secondary).accessibilityLabel("Has a tab") }
+                Text(Post.age(of: Date(timeIntervalSince1970: pr.updated / 1000))).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text(pr.title).font(.body).lineLimit(2)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 struct TabsView: View {
     @Environment(Feed.self) private var feed
     @State private var confirmUnpair = false
@@ -330,6 +424,7 @@ struct TerminalView: View {
 /// the text is redrawn sharp at the new scale when the pinch ends.
 struct TerminalText: UIViewRepresentable {
     static let zoomRange = 0.4...4.0
+    static let blockLines = 60
     let text: String
     let fontSize: Double
     @Binding var zoom: Double
@@ -346,33 +441,51 @@ struct TerminalText: UIViewRepresentable {
         scroll.indicatorStyle = .white
         scroll.alwaysBounceVertical = true
         let page = UIView()
-        let label = UILabel()
-        label.numberOfLines = 0
-        label.lineBreakMode = .byClipping
-        label.textColor = .white
-        page.addSubview(label)
         scroll.addSubview(page)
         context.coordinator.page = page
-        context.coordinator.label = label
         return scroll
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
-        guard let page = coordinator.page, let label = coordinator.label else { return }
+        guard let page = coordinator.page else { return }
         let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        if label.text != text || label.font != font {
-            label.font = font
-            label.text = text
-            let fits = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-            label.frame = CGRect(x: 16, y: 8, width: fits.width, height: fits.height)
+        if coordinator.text != text || coordinator.font != font {
+            coordinator.text = text
+            coordinator.font = font
+            // In blocks of lines, each its own layer: one label for all of it is taller than the
+            // biggest layer iOS draws (16384 px), and past that it draws nothing, a black screen.
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            let blocks = stride(from: 0, to: max(lines.count, 1), by: Self.blockLines).map {
+                lines[$0..<min($0 + Self.blockLines, lines.count)].joined(separator: "\n")
+            }
+            while coordinator.labels.count < blocks.count {
+                let label = UILabel()
+                label.numberOfLines = 0
+                label.lineBreakMode = .byClipping
+                label.textColor = .white
+                page.addSubview(label)
+                coordinator.labels.append(label)
+            }
+            var y = 8.0, width = 0.0
+            for (index, label) in coordinator.labels.enumerated() {
+                label.isHidden = index >= blocks.count
+                guard index < blocks.count else { continue }
+                label.font = font
+                label.text = blocks[index]
+                let fits = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+                label.frame = CGRect(x: 16, y: y, width: fits.width, height: fits.height)
+                y += font.lineHeight * Double(blocks[index].split(separator: "\n", omittingEmptySubsequences: false).count)
+                width = max(width, fits.width)
+            }
             // The page is laid out unscaled; the scroll view's zoom scales it and sizes the content.
-            let unscaled = CGSize(width: fits.width + 32, height: fits.height + 16)
+            let unscaled = CGSize(width: width + 32, height: y + 8)
             let scale = scroll.zoomScale
             page.bounds = CGRect(origin: .zero, size: unscaled)
             page.center = CGPoint(x: unscaled.width * scale / 2, y: unscaled.height * scale / 2)
             scroll.contentSize = CGSize(width: unscaled.width * scale, height: unscaled.height * scale)
+            coordinator.sharpen(scroll)
             if following { coordinator.toBottom(scroll) }
         }
         // − / + (or a saved zoom on opening): the pinch itself never comes this way while zooming.
@@ -386,7 +499,9 @@ struct TerminalText: UIViewRepresentable {
     final class Coordinator: NSObject, UIScrollViewDelegate {
         var parent: TerminalText?
         var page: UIView?
-        var label: UILabel?
+        var labels: [UILabel] = []
+        var text = ""
+        var font: UIFont?
         var shown = false
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { page }
@@ -411,8 +526,12 @@ struct TerminalText: UIViewRepresentable {
 
         /// Zooming scales the drawn text like a picture; redraw it at the new scale so it is crisp.
         func sharpen(_ scroll: UIScrollView) {
-            label?.contentScaleFactor = scroll.zoomScale * scroll.traitCollection.displayScale
-            label?.setNeedsDisplay()
+            for label in labels where !label.isHidden {
+                // Never past the biggest layer iOS draws: past it, a black block.
+                let most = 16_000 / max(label.bounds.width, label.bounds.height, 1)
+                label.contentScaleFactor = min(scroll.zoomScale * scroll.traitCollection.displayScale, most)
+                label.setNeedsDisplay()
+            }
         }
     }
 }

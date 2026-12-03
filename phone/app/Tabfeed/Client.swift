@@ -1,6 +1,8 @@
 import Foundation
 import Security
 
+private struct VerdictReply: Decodable { var url: String }
+
 struct BridgeError: LocalizedError {
     var errorDescription: String?
 }
@@ -70,6 +72,13 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
     func watch(_ pane: Int, on: Bool) async throws -> Bool {
         let body = try JSONEncoder().encode(["on": on])
         return (try await call("/v1/tabs/\(pane)/watch", body: body) as Watching).watched
+    }
+
+    func prs() async throws -> [Pr] { (try await call("/v1/prs") as PrList).prs }
+
+    func judge(_ url: String, _ verdict: Pr.Verdict?) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["url": url, "verdict": verdict?.rawValue ?? NSNull()])
+        let _: VerdictReply = try await call("/v1/prs/verdict", body: body)
     }
 
     func screen(of pane: Int) async throws -> Screen { try await call("/v1/tabs/\(pane)/screen") }

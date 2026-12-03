@@ -122,4 +122,17 @@ final class ModelTests: XCTestCase {
         """.utf8)).tabs
         XCTAssertEqual(tabs.map(\.org), ["EarthBuild", nil])
     }
+
+    func testAPullRequestDecodesWithItsVerdictAndTab() throws {
+        let prs = try JSONDecoder().decode(PrList.self, from: Data("""
+        {"prs":[{"repo":"acme/w","number":7,"title":"t","url":"https://github.com/acme/w/pull/7","draft":false,"checks":"fail",
+                 "review":"APPROVED","updated":5,"branch":"b","mine":true,"verdict":"land","pane":3},
+                {"repo":"acme/w","number":8,"title":"u","url":"https://github.com/acme/w/pull/8","draft":true,"checks":"none",
+                 "review":"","updated":4,"branch":"c","mine":false}]}
+        """.utf8)).prs
+        XCTAssertEqual(prs.map(\.verdict), [.land, nil])
+        XCTAssertEqual(prs.map(\.pane), [3, nil])
+        XCTAssertEqual(prs[0].label, "w 7")
+        XCTAssertEqual(prs[0].id, "https://github.com/acme/w/pull/7")
+    }
 }

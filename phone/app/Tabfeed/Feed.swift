@@ -9,6 +9,7 @@ final class Feed {
     private(set) var tabs: [TabInfo] = []
     private(set) var posts: [Post] = []
     private(set) var problem: String?
+    private(set) var prs: [Pr] = []
     private var client: Client?
     /// Org pictures, fetched once per run; an org with none stays nil and keeps its initial.
     private(set) var avatars: [String: UIImage] = [:]
@@ -94,6 +95,30 @@ final class Feed {
             problem = nil
         } catch {
             problem = (error as? BridgeError)?.errorDescription ?? "Not changed: can't reach the Mac."
+        }
+    }
+
+    func refreshPrs() async {
+        guard let client else { return }
+        do {
+            prs = try await client.prs()
+            problem = nil
+        } catch is CancellationError {
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Can't reach the Mac."
+        }
+    }
+
+    /// Boring, land, or nil to take the verdict back. Shown at once; put right if the Mac refuses.
+    func judge(_ pr: Pr, _ verdict: Pr.Verdict?) async {
+        guard let client, let index = prs.firstIndex(of: pr) else { return }
+        prs[index].verdict = verdict
+        do {
+            try await client.judge(pr.url, verdict)
+            problem = nil
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Not saved: can't reach the Mac."
+            await refreshPrs()
         }
     }
 

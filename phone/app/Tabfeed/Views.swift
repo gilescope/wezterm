@@ -287,37 +287,15 @@ struct TerminalView: View {
     @State private var screen: Screen?
     // On top of the size that fits the widest line; kept between visits.
     @AppStorage("terminalZoom") private var zoom = 1.0
-    @GestureState private var pinch = 1.0
     @State private var following = true
 
     private var tab: TabInfo? { feed.tabs.first { $0.pane == pane } }
 
     var body: some View {
         GeometryReader { geometry in
-            let fitted = Screen.fittingFontSize(width: geometry.size.width - 32, columns: screen?.columns ?? 0)
-            let size = min(28, max(5, fitted * zoom * pinch))
-            ScrollViewReader { proxy in
-                ScrollView([.vertical, .horizontal]) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(screen?.text ?? "")
-                            .font(.system(size: size, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .fixedSize()
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                }
-                .defaultScrollAnchor(.bottomLeading)
-                .onChange(of: screen?.text) {
-                    if following { proxy.scrollTo("bottom", anchor: .bottomLeading) }
-                }
-            }
-            // Simultaneous: the scroll view would otherwise take the pinch for itself.
-            .simultaneousGesture(MagnifyGesture()
-                .updating($pinch) { value, pinch, _ in pinch = value.magnification }
-                .onEnded { zoom = min(4, max(0.4, zoom * $0.magnification)) })
+            TerminalText(text: screen?.text ?? "",
+                         fontSize: Screen.fittingFontSize(width: geometry.size.width - 32, columns: screen?.columns ?? 0),
+                         zoom: $zoom, following: $following)
         }
         // Sideways, the safe area keeps ~59 pt each side clear for the Dynamic Island: too dear
         // for a terminal. The text runs to the edges, with a margin of its own.
@@ -329,9 +307,9 @@ struct TerminalView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            Button { zoom = max(0.4, zoom / 1.15) } label: { Image(systemName: "minus.magnifyingglass") }
+            Button { zoom = max(TerminalText.zoomRange.lowerBound, zoom / 1.15) } label: { Image(systemName: "minus.magnifyingglass") }
                 .accessibilityLabel("Smaller text")
-            Button { zoom = min(4, zoom * 1.15) } label: { Image(systemName: "plus.magnifyingglass") }
+            Button { zoom = min(TerminalText.zoomRange.upperBound, zoom * 1.15) } label: { Image(systemName: "plus.magnifyingglass") }
                 .accessibilityLabel("Larger text")
             Button { following.toggle() } label: {
                 Image(systemName: following ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
@@ -343,6 +321,98 @@ struct TerminalView: View {
                 if let fresh = await feed.screen(of: pane) { screen = fresh }
                 try? await Task.sleep(for: .seconds(2))
             }
+        }
+    }
+}
+
+/// The terminal's text in UIKit's own zooming scroll view: a pinch keeps the text between the
+/// fingers where it is (SwiftUI's re-laid the text out at each new size, and it jumped), and
+/// the text is redrawn sharp at the new scale when the pinch ends.
+struct TerminalText: UIViewRepresentable {
+    static let zoomRange = 0.4...4.0
+    let text: String
+    let fontSize: Double
+    @Binding var zoom: Double
+    @Binding var following: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.minimumZoomScale = Self.zoomRange.lowerBound
+        scroll.maximumZoomScale = Self.zoomRange.upperBound
+        scroll.backgroundColor = .black
+        scroll.indicatorStyle = .white
+        scroll.alwaysBounceVertical = true
+        let page = UIView()
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.lineBreakMode = .byClipping
+        label.textColor = .white
+        page.addSubview(label)
+        scroll.addSubview(page)
+        context.coordinator.page = page
+        context.coordinator.label = label
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard let page = coordinator.page, let label = coordinator.label else { return }
+        let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        if label.text != text || label.font != font {
+            label.font = font
+            label.text = text
+            let fits = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+            label.frame = CGRect(x: 16, y: 8, width: fits.width, height: fits.height)
+            // The page is laid out unscaled; the scroll view's zoom scales it and sizes the content.
+            let unscaled = CGSize(width: fits.width + 32, height: fits.height + 16)
+            let scale = scroll.zoomScale
+            page.bounds = CGRect(origin: .zero, size: unscaled)
+            page.center = CGPoint(x: unscaled.width * scale / 2, y: unscaled.height * scale / 2)
+            scroll.contentSize = CGSize(width: unscaled.width * scale, height: unscaled.height * scale)
+            if following { coordinator.toBottom(scroll) }
+        }
+        // − / + (or a saved zoom on opening): the pinch itself never comes this way while zooming.
+        if !scroll.isZooming, abs(scroll.zoomScale - zoom) > 0.001 {
+            scroll.setZoomScale(zoom, animated: coordinator.shown)
+            coordinator.sharpen(scroll)
+        }
+        coordinator.shown = true
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: TerminalText?
+        var page: UIView?
+        var label: UILabel?
+        var shown = false
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { page }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            sharpen(scrollView)
+            parent?.zoom = scale
+        }
+
+        // Scrolling up to read stops following; coming back to the bottom starts it again.
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard scrollView.isDragging || scrollView.isDecelerating, let parent else { return }
+            let atBottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom
+                >= scrollView.contentSize.height - 24
+            if parent.following != atBottom { parent.following = atBottom }
+        }
+
+        func toBottom(_ scroll: UIScrollView) {
+            let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(-scroll.adjustedContentInset.top, bottom)), animated: false)
+        }
+
+        /// Zooming scales the drawn text like a picture; redraw it at the new scale so it is crisp.
+        func sharpen(_ scroll: UIScrollView) {
+            label?.contentScaleFactor = scroll.zoomScale * scroll.traitCollection.displayScale
+            label?.setNeedsDisplay()
         }
     }
 }

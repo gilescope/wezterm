@@ -180,6 +180,8 @@ struct ThreadView: View {
     // Compact height is a phone on its side: the screen is for reading, the switch can wait.
     @Environment(\.verticalSizeClass) private var height
     let pane: Int
+    // `-terminal 1` with `-screen <pane>`: straight into the terminal, to look at it in the simulator.
+    @State private var showTerminal = UserDefaults.standard.bool(forKey: "terminal")
     private var tab: TabInfo? { feed.tabs.first { $0.pane == pane } }
 
     var body: some View {
@@ -207,9 +209,10 @@ struct ThreadView: View {
         .navigationTitle(tab?.name ?? "Tab")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            NavigationLink { TerminalView(pane: pane) } label: { Image(systemName: "terminal") }
+            Button { showTerminal = true } label: { Image(systemName: "terminal") }
                 .accessibilityLabel("Show the whole terminal")
         }
+        .navigationDestination(isPresented: $showTerminal) { TerminalView(pane: pane) }
     }
 
     /// The opt-in: until this is on, the Mac does not read the tab and Claude sees none of it.
@@ -276,7 +279,7 @@ struct TerminalView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let fitted = Screen.fittingFontSize(width: geometry.size.width - 16, columns: screen?.columns ?? 0)
+            let fitted = Screen.fittingFontSize(width: geometry.size.width - 32, columns: screen?.columns ?? 0)
             let size = min(28, max(5, fitted * zoom * pinch))
             ScrollViewReader { proxy in
                 ScrollView([.vertical, .horizontal]) {
@@ -286,7 +289,8 @@ struct TerminalView: View {
                             .foregroundStyle(.white)
                             .fixedSize()
                             .textSelection(.enabled)
-                            .padding(8)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
                         Color.clear.frame(height: 1).id("bottom")
                     }
                 }
@@ -299,6 +303,9 @@ struct TerminalView: View {
                 .updating($pinch) { value, pinch, _ in pinch = value.magnification }
                 .onEnded { zoom = min(4, max(0.4, zoom * $0.magnification)) })
         }
+        // Sideways, the safe area keeps ~59 pt each side clear for the Dynamic Island: too dear
+        // for a terminal. The text runs to the edges, with a margin of its own.
+        .ignoresSafeArea(.container, edges: .horizontal)
         .background(.black)
         .overlay(alignment: .top) { ProblemBar() }
         .safeAreaInset(edge: .bottom) { Composer(pane: pane) }

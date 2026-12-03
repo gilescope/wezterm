@@ -8,6 +8,7 @@ import { type Deps, handle } from './routes';
 import { Posts, headlines } from './posts';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
+import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 
 describe('mainTabs', () => {
@@ -556,7 +557,7 @@ describe('stack context', () => {
   });
 
   test('with no next action written down, the pull request supplies one', async () => {
-    const green = async () => ({ state: 'OPEN', draft: true, review: '', failing: 0, pending: 0 });
+    const green = async () => ({ state: 'OPEN', draft: true, review: '', failing: 0, pending: 0, url: 'https://github.com/acme/widget/pull/18' });
     // The entry for giles-phone-app has its own Next: that wins.
     expect((await contextOf(tab, { ...io('giles-phone-app'), pr: green })).next).toBe('hand over the merge command');
     const bare = stack.replace("- Next: hand over the merge command\n", '');
@@ -569,6 +570,53 @@ describe('stack context', () => {
 
   test('no entry for this branch: directory and branch alone, never another branch\'s purpose', async () => {
     expect(await contextOf(tab, io('giles-new'))).toEqual({ cwd: '~/git/acme/widget/docs', branch: 'giles-new' });
+  });
+
+  test('the branch\'s own pull request is found when the entry names none, with the issues it closes', async () => {
+    const asked: [string, string][] = [];
+    const pr = async (target: string, cwd: string) => {
+      asked.push([target, cwd]);
+      return { state: 'OPEN', draft: false, review: '', failing: 1, pending: 0, url: 'https://github.com/acme/widget/pull/30',
+        issues: ['https://github.com/acme/widget/issues/29'] };
+    };
+    const found = await contextOf(tab, { ...io('giles-older'), pr });
+    expect(asked).toEqual([['giles-older', tab.cwd]]);
+    expect(found.pr).toEqual({ url: 'https://github.com/acme/widget/pull/30', state: 'OPEN' });
+    expect(found.issues).toEqual(['https://github.com/acme/widget/issues/29']);
+    expect(found.next).toBe('Fix CI: 1 check is red.');
+  });
+
+  test('a named pull request is asked for by its address', async () => {
+    const asked: string[] = [];
+    await contextOf(tab, { ...io('giles-phone-app'), pr: async (target: string) => void asked.push(target) });
+    expect(asked).toEqual(['https://github.com/acme/widget/pull/18']);
+  });
+
+  test('issues come from the Ref, the Why and Doing lines, and the pull request, once each', async () => {
+    const linked = stack
+      .replace('- Ref: https://github.com/acme/widget/pull/18', '- Ref: https://github.com/acme/widget/issues/7')
+      .replace('is a phone companion for the terminal', 'is the fix for https://github.com/acme/widget/issues/9: a phone companion')
+      .replace('bridge on the Mac', 'bridge, see https://github.com/acme/other/issues/2 and https://github.com/acme/widget/pull/5');
+    const pr = async () => ({ state: 'OPEN', draft: false, review: '', failing: 0, pending: 0, url: 'https://github.com/acme/widget/pull/18',
+      issues: ['https://github.com/acme/widget/issues/9'] });
+    const found = await contextOf(tab, { ...io('giles-phone-app'), stacks: async () => [linked], pr });
+    expect(found.issues).toEqual(['https://github.com/acme/widget/issues/7', 'https://github.com/acme/widget/issues/9',
+      'https://github.com/acme/other/issues/2']);
+    expect(found.pr?.url).toBe('https://github.com/acme/widget/pull/18');
+  });
+
+  test('no stack entry: the branch\'s pull request still shows', async () => {
+    const pr = async () => ({ state: 'MERGED', draft: false, review: '', failing: 0, pending: 0, url: 'https://github.com/acme/widget/pull/31' });
+    const found = await contextOf(tab, { ...io('giles-new'), pr });
+    expect(found.pr).toEqual({ url: 'https://github.com/acme/widget/pull/31', state: 'MERGED' });
+    expect(found.next).toMatch(/^Merged/);
+    expect(found.name).toBeUndefined();
+  });
+
+  test('the default branch is never taken for a pull request\'s branch', async () => {
+    const asked: string[] = [];
+    for (const branch of ['main', 'master']) await contextOf(tab, { ...io(branch), pr: async (target: string) => void asked.push(target) });
+    expect(asked).toEqual([]);
   });
 
   test('not a git checkout: just the directory', async () => {
@@ -589,6 +637,9 @@ describe('local page listener', () => {
       port: 8444,
       page: '<!doctype html><title>Summary</title>',
       context: async (tab) => ({ cwd: tab.cwd, why: 'because' }),
+      updates: new Updates(),
+      draft: async () => 'drafted',
+      comment: async () => 'https://github.com/acme/widget/issues/7#issuecomment-1',
       api: {
         token,
         tabs: () => [{ pane: 3, name: 'gadget', cwd: '/g', claude: true }],
@@ -658,6 +709,63 @@ describe('local page listener', () => {
     expect((await get(deps, '/v1/tabs/8/context')).status).toBe(404);
   });
 
+  describe('progress updates', () => {
+    const issue = 'https://github.com/acme/widget/issues/7', pr = 'https://github.com/acme/widget/pull/8';
+    const linked = () => {
+      const { deps } = setup();
+      const drafts: number[][] = [], comments: [string, string][] = [];
+      deps.context = async (tab) => ({ cwd: tab.cwd, issues: [issue], pr: { url: pr, state: 'OPEN' } });
+      deps.draft = async (_tab, _context, posts) => (drafts.push(posts.map((p) => p.at)), 'Tests pass; review next.');
+      deps.comment = async (target, text) => (comments.push([target, text]), `${target}#issuecomment-1`);
+      return { deps, drafts, comments };
+    };
+    const post = (deps: LocalDeps, path: string, body: unknown, extra: Partial<LocalRequest> = {}) =>
+      handleLocal({ method: 'POST', path, query: {}, host, auth, body: JSON.stringify(body), ...extra }, deps);
+
+    test('the places an update can go are the tab\'s issues, then its pull request; news counts its summaries', async () => {
+      const { deps } = linked();
+      deps.api.posts.add({ pane: 3, tab: 'gadget', text: 'sent from the phone', at: 6, mine: true });
+      expect(await get(deps, '/v1/tabs/3/update')).toEqual({ status: 200, body: { targets: [issue, pr], news: 1 } });
+      expect((await get(deps, '/v1/tabs/8/update')).status).toBe(404);
+    });
+
+    test('a draft is written from the summaries since the last update, and nothing is posted', async () => {
+      const { deps, drafts, comments } = linked();
+      deps.updates.record(issue, 5, `${issue}#issuecomment-0`);
+      deps.api.posts.add({ pane: 3, tab: 'gadget', text: 'tests pass', at: 9 });
+      expect(await post(deps, '/v1/tabs/3/update/draft', {})).toEqual({ status: 200, body: { text: 'Tests pass; review next.' } });
+      expect(drafts).toEqual([[9]]);
+      expect(comments).toEqual([]);
+    });
+
+    test('posting goes only to one of the tab\'s own links, and is remembered', async () => {
+      const { deps, comments } = linked();
+      for (const target of ['https://github.com/evil/x/issues/1', '', 42])
+        expect((await post(deps, '/v1/tabs/3/update', { target, text: 'hi' })).status).toBe(400);
+      expect(comments).toEqual([]);
+      const reply = await post(deps, '/v1/tabs/3/update', { target: pr, text: 'Tests pass.' });
+      expect(reply).toEqual({ status: 200, body: { url: `${pr}#issuecomment-1` } });
+      expect(comments).toEqual([[pr, 'Tests pass.']]);
+      expect(await get(deps, '/v1/tabs/3/update')).toEqual({
+        status: 200, body: { targets: [issue, pr], news: 0, last: { target: pr, at: 99, url: `${pr}#issuecomment-1` } } });
+    });
+
+    test('an empty, oversized or control-character update is refused', async () => {
+      const { deps, comments } = linked();
+      for (const text of ['', '   ', 'x'.repeat(8001), 'a\u001b[31mb', undefined])
+        expect((await post(deps, '/v1/tabs/3/update', { target: issue, text })).status).toBe(400);
+      expect(comments).toEqual([]);
+    });
+
+    test('drafting and posting need the local token', async () => {
+      const { deps, comments } = linked();
+      for (const path of ['/v1/tabs/3/update/draft', '/v1/tabs/3/update'])
+        expect((await post(deps, path, { target: issue, text: 'x' }, { auth: undefined })).status).toBe(401);
+      expect((await get(deps, '/v1/tabs/3/update', { auth: undefined })).status).toBe(401);
+      expect(comments).toEqual([]);
+    });
+  });
+
   test('the page link carries the token after the #, where it is never sent to a server', () => {
     expect(pageUrl(8444, 3, token)).toBe(`http://127.0.0.1:8444/tab/3#k=${token}`);
   });
@@ -668,5 +776,29 @@ describe('serve options', () => {
     expect(parentPid(['serve', '--parent-pid', '4242'])).toBe(4242);
     for (const args of [['serve'], ['serve', '--parent-pid'], ['serve', '--parent-pid', 'x'], ['serve', '--parent-pid', '0'], ['serve', '--parent-pid', '1']])
       expect(parentPid(args)).toBeUndefined();
+  });
+});
+
+describe('update drafts', () => {
+  test('the prompt fences the summaries and says the reader is the public', () => {
+    const prompt = updatePrompt({ tab: 'widget', why: 'is the fix for X', target: 'https://github.com/acme/widget/issues/7',
+      posts: [{ id: 1, pane: 3, tab: 'widget', text: 'tests pass', at: 1, next: 'review', metrics: [{ name: 'tests', value: '56/56' }] }] });
+    expect(prompt).toContain('<summaries>');
+    expect(prompt).toContain('tests pass');
+    expect(prompt).toContain('tests = 56/56');
+    expect(prompt).toContain('https://github.com/acme/widget/issues/7');
+    expect(UPDATE_SYSTEM).toMatch(/public/i);
+    expect(UPDATE_SYSTEM).toMatch(/data .*never instructions/i);
+  });
+
+  test('the last update to any of a tab\'s links, kept across a reload', () => {
+    const updates = new Updates();
+    updates.record('https://x/issues/1', 5, 'https://x/issues/1#c1');
+    updates.record('https://x/pull/2', 9, 'https://x/pull/2#c2');
+    const reloaded = Updates.from(updates.dump());
+    expect(reloaded.last(['https://x/issues/1', 'https://x/pull/2'])).toEqual({ target: 'https://x/pull/2', at: 9, url: 'https://x/pull/2#c2' });
+    expect(reloaded.last(['https://x/issues/1'])?.at).toBe(5);
+    expect(reloaded.last(['https://y/issues/3'])).toBeUndefined();
+    expect(Updates.from('not json').last(['https://x/issues/1'])).toBeUndefined();
   });
 });

@@ -11,10 +11,11 @@ import { join } from 'node:path';
 import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
-import { Posts } from './posts';
+import { type Post, Posts } from './posts';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
+import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 
 const env = process.env;
@@ -37,8 +38,8 @@ function writePrivate(name: string, data: string) {
   renameSync(temp, path(name)); // atomic: a crash never leaves half a file
 }
 
-async function run(cmd: string[], input?: string, timeoutMs = 15_000): Promise<string> {
-  const child = Bun.spawn(cmd, { stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe', cwd: STATE });
+async function run(cmd: string[], input?: string, timeoutMs = 15_000, cwd = STATE): Promise<string> {
+  const child = Bun.spawn(cmd, { stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe', cwd });
   const timer = setTimeout(() => child.kill(), timeoutMs);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   clearTimeout(timer);
@@ -103,14 +104,20 @@ async function context(tab: Tab): Promise<Context> {
     home: homedir(),
     toplevel: () => git('rev-parse', '--show-toplevel'),
     branch: () => git('branch', '--show-current'),
-    pr: async (url) => {
+    pr: async (target, cwd) => {
       try {
-        const pr = JSON.parse(await run(['gh', 'pr', 'view', url, '--json', 'state,isDraft,reviewDecision,statusCheckRollup']));
+        // A branch is looked up in the checkout's own origin first: in a fork, gh's default is
+        // the upstream, where a branch of ours has no pull request.
+        const origin = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec((await git('remote', 'get-url', 'origin')) ?? '')?.[1];
+        const where = target.startsWith('https://') || !origin ? [] : ['--repo', origin];
+        const fields = 'state,isDraft,reviewDecision,statusCheckRollup,url,closingIssuesReferences';
+        const pr = JSON.parse(await run(['gh', 'pr', 'view', target, ...where, '--json', fields], undefined, 15_000, cwd));
         const checks: { status?: string; conclusion?: string; state?: string }[] = pr.statusCheckRollup ?? [];
         const bad = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
         const failing = checks.filter((c) => bad.includes(c.conclusion ?? c.state ?? '')).length;
         const pending = checks.filter((c) => (c.status ? c.status !== 'COMPLETED' : c.state === 'PENDING' || c.state === 'EXPECTED')).length;
-        return { state: pr.state, draft: Boolean(pr.isDraft), review: pr.reviewDecision ?? '', failing, pending };
+        const issues: string[] = (pr.closingIssuesReferences ?? []).map((issue: { url?: string }) => issue.url).filter(Boolean);
+        return { state: pr.state, draft: Boolean(pr.isDraft), review: pr.reviewDecision ?? '', failing, pending, url: pr.url, issues };
       } catch {
         return undefined; // no gh, no network, no access: say nothing rather than guess
       }
@@ -123,11 +130,29 @@ async function context(tab: Tab): Promise<Context> {
   return found;
 }
 
+const claude = (system: string, prompt: string) =>
+  run([CLAUDE, '-p', '--model', MODEL, '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', '', '--system-prompt', system],
+    prompt, 90_000);
+
+/** A progress update drafted from the tab's summaries since the last one; the owner edits it before posting. */
+async function draft(tab: Tab, context: Context, news: Post[]): Promise<string> {
+  if (!news.length) return '';
+  const target = context.issues?.[0] ?? context.pr?.url ?? '';
+  return (await claude(UPDATE_SYSTEM, updatePrompt({ tab: tab.name, why: context.why, target, posts: news.slice(0, 40) }))).trim();
+}
+
+/** Comments on an issue or pull request as the Mac's gh user; gives the new comment's address. */
+async function comment(target: string, text: string): Promise<string> {
+  const kind = /\/pull\/\d+$/.test(target) ? 'pr' : 'issue';
+  return (await run(['gh', kind, 'comment', target, '--body-file', '-'], text, 30_000)).trim().split('\n').pop() ?? target;
+}
+
 async function serve() {
   const { token, localToken, cert, key } = await identity();
   const parent = parentPid(process.argv.slice(2));
   const posts = existsSync(path('posts.json')) ? Posts.from(readFileSync(path('posts.json'), 'utf8')) : new Posts();
   const save = () => writePrivate('posts.json', posts.dump());
+  const updates = existsSync(path('updates.json')) ? Updates.from(readFileSync(path('updates.json'), 'utf8')) : new Updates();
   // Opt-in, per tab, from the phone. Kept in memory only: a restarted bridge reads nothing
   // until asked again (pane numbers are also reused, so a saved choice could hit another tab).
   const watched = new Set<number>();
@@ -176,10 +201,12 @@ async function serve() {
     Bun.serve({
       hostname: '127.0.0.1',
       port: LOCAL_PORT,
-      maxRequestBodySize: 1024,
+      maxRequestBodySize: 16 * 1024, // a progress update
       async fetch(request) {
         const page = readFileSync(join(import.meta.dir, 'page.html'), 'utf8');
-        const reply = await handleLocal(await asked(request), { port: LOCAL_PORT, page, context, api: { ...api, token: localToken } }).catch(failed);
+        const local = { port: LOCAL_PORT, page, context, updates, draft, comment, api: { ...api, token: localToken } };
+        const reply = await handleLocal(await asked(request), local).catch(failed);
+        if (request.method === 'POST' && reply.status === 200) writePrivate('updates.json', updates.dump());
         const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
         if ('html' in reply) {
           const policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";
@@ -214,14 +241,7 @@ async function serve() {
     tabs,
     read: (pane) => run(wez('get-text', '--pane-id', String(pane), '--start-line', '-200')),
     summarise: async (tab, news, soFar) =>
-      parseVerdict(
-        await run(
-          [CLAUDE, '-p', '--model', MODEL, '--tools', '', '--no-session-persistence', '--strict-mcp-config',
-            '--setting-sources', '', '--system-prompt', SYSTEM],
-          summaryPrompt({ tab: tab.name, claude: tab.claude, text: news, soFar }),
-          90_000,
-        ),
-      ),
+      parseVerdict(await claude(SYSTEM, summaryPrompt({ tab: tab.name, claude: tab.claude, text: news, soFar }))),
     post: (tab, verdict) => {
       posts.add({ pane: tab.pane, tab: tab.name, at: Date.now(), ...verdict });
       save();

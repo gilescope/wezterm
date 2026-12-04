@@ -427,7 +427,8 @@
       }
 
       $('history-section').hidden = posts.length === 0;
-      $('history').replaceChildren(...posts.map((post) => {
+      // Oldest first, as the terminal reads: the latest line sits at the foot of the page.
+      $('history').replaceChildren(...posts.toReversed().map((post) => {
         const item = el('li', post.mine ? 'mine' : post.asks ? 'ask' : '');
         const time = el('time', '', clock(post.at)); time.title = age(post.at);
         const said = el('p', '', post.text);

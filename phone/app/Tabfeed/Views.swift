@@ -110,6 +110,11 @@ struct FeedView: View {
     @Environment(Feed.self) private var feed
 
     var body: some View {
+        let waiting = Post.waiting(feed.posts)
+        let recent = feed.posts.filter { post in !waiting.contains { $0.id == post.id } }
+        // The row at the very bottom: the newest waiting question, else the newest post.
+        let bottom = waiting.first?.id ?? recent.first?.id
+        ScrollViewReader { proxy in
         List {
             if feed.posts.isEmpty {
                 ContentUnavailableView("Nothing yet", systemImage: "text.bubble",
@@ -118,16 +123,15 @@ struct FeedView: View {
             // Read like a chat, as a tab's thread and terminal are: newest at the bottom, where it
             // opens. Tabs stopped on a question come last, nearest the thumb: they make no
             // progress until answered.
-            let waiting = Post.waiting(feed.posts)
             Section(waiting.isEmpty ? "" : "Recent") {
-                ForEach(feed.posts.filter { post in !waiting.contains { $0.id == post.id } }.reversed()) { post in
-                    NavigationLink(value: post.pane) { PostRow(post: post) }
+                ForEach(recent.reversed()) { post in
+                    NavigationLink(value: post.pane) { PostRow(post: post) }.id(post.id)
                 }
             }
             if !waiting.isEmpty {
                 Section("Waiting on you") {
                     ForEach(waiting.reversed()) { post in
-                        NavigationLink(value: post.pane) { PostRow(post: post) }
+                        NavigationLink(value: post.pane) { PostRow(post: post) }.id(post.id)
                             .listRowBackground(Color.orange.opacity(0.12))
                     }
                 }
@@ -135,6 +139,12 @@ struct FeedView: View {
         }
         .listStyle(.plain)
         .defaultScrollAnchor(.bottom)
+        // The anchor only holds for the first layout, and the posts arrive after it: follow
+        // the bottom whenever it changes, as a chat does.
+        .onChange(of: bottom, initial: true) { _, bottom in
+            if let bottom { proxy.scrollTo(bottom, anchor: .bottom) }
+        }
+        }
         .safeAreaInset(edge: .top) { ProblemBar() }
         .refreshable { await feed.refresh() }
         .navigationTitle("Feed")

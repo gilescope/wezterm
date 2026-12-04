@@ -358,6 +358,7 @@ struct ThreadView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { Composer(pane: pane) }
+        .modifier(OpensPullRequests())
         .navigationTitle(tab?.name ?? "Tab")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -441,6 +442,7 @@ struct TerminalView: View {
         .background(.black)
         .overlay(alignment: .top) { ProblemBar() }
         .safeAreaInset(edge: .bottom) { Composer(pane: pane) }
+        .modifier(OpensPullRequests())
         .navigationTitle(tab?.name ?? "Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -476,9 +478,19 @@ struct TerminalText: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// White on black, with every address underlined in blue: a tap on one follows it.
+    static func styled(_ text: String, font: UIFont) -> NSAttributedString {
+        let out = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.white])
+        for (range, _) in Links.find(in: text) {
+            out.addAttributes([.foregroundColor: UIColor.systemBlue, .underlineStyle: NSUnderlineStyle.single.rawValue], range: NSRange(range, in: text))
+        }
+        return out
+    }
+
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
         scroll.delegate = context.coordinator
+        scroll.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:))))
         scroll.minimumZoomScale = Self.zoomRange.lowerBound
         scroll.maximumZoomScale = Self.zoomRange.upperBound
         scroll.backgroundColor = .black
@@ -493,6 +505,7 @@ struct TerminalText: UIViewRepresentable {
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        coordinator.open = context.environment.openURL
         guard let page = coordinator.page else { return }
         let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         if coordinator.text != text || coordinator.font != font {
@@ -516,8 +529,7 @@ struct TerminalText: UIViewRepresentable {
             for (index, label) in coordinator.labels.enumerated() {
                 label.isHidden = index >= blocks.count
                 guard index < blocks.count else { continue }
-                label.font = font
-                label.text = blocks[index]
+                label.attributedText = Self.styled(blocks[index], font: font)
                 let fits = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
                 label.frame = CGRect(x: 16, y: y, width: fits.width, height: fits.height)
                 y += font.lineHeight * Double(blocks[index].split(separator: "\n", omittingEmptySubsequences: false).count)
@@ -547,6 +559,25 @@ struct TerminalText: UIViewRepresentable {
         var text = ""
         var font: UIFont?
         var shown = false
+        var open: OpenURLAction?
+
+        /// The address under the finger, if any. The font is fixed-width, so the column is the
+        /// distance across over one character's width; the line, the distance down over the line height.
+        @objc func tapped(_ tap: UITapGestureRecognizer) {
+            guard let page, let font, let open else { return }
+            let point = tap.location(in: page)
+            guard let label = labels.first(where: { !$0.isHidden && $0.frame.minY <= point.y && point.y < $0.frame.maxY }),
+                  let text = label.attributedText?.string else { return }
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            let row = Int((point.y - label.frame.minY) / font.lineHeight)
+            let width = ("M" as NSString).size(withAttributes: [.font: font]).width
+            guard lines.indices.contains(row), width > 0 else { return }
+            let line = String(lines[row]), column = Int((point.x - label.frame.minX) / width)
+            for (range, url) in Links.find(in: line) {
+                let start = line.distance(from: line.startIndex, to: range.lowerBound)
+                if (start..<line.distance(from: line.startIndex, to: range.upperBound)).contains(column) { open(url); return }
+            }
+        }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { page }
 
@@ -586,8 +617,9 @@ struct Bubble: View {
     var body: some View {
         VStack(alignment: post.isMine ? .trailing : .leading, spacing: 2) {
             if post.isAsk { NeedsYou() }
-            Text(post.text)
+            Text(Links.linked(post.text))
                 .font(.title3)
+                .tint(post.isMine ? .white : nil)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .foregroundStyle(post.isMine ? .white : .primary)
@@ -627,7 +659,7 @@ struct PrView: View {
                     }
                 } else if loaded {
                     ContentUnavailableView("Not to hand", systemImage: "tray",
-                                           description: Text("The Mac's git-bug store could not give this pull request."))
+                                           description: Text("The Mac's git-bug store does not hold it: its repository is not mirrored, or not synced yet. The compass above opens it on GitHub."))
                 } else {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -637,10 +669,12 @@ struct PrView: View {
         .safeAreaInset(edge: .top) { ProblemBar() }
         .refreshable { await load() }
         .task { await load() }
+        .modifier(OpensPullRequests())
         .navigationTitle(pr?.label ?? "Pull request")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let pr {
+            // Only my list's pull requests take a verdict: the Mac refuses any other.
+            if let pr, feed.prs.contains(where: { $0.url == url }) {
                 Menu {
                     Button { Task { await feed.judge(pr, pr.verdict == .land ? nil : .land) } } label: {
                         Label(pr.verdict == .land ? "Untriage" : "Land it", systemImage: "flag.fill")
@@ -652,7 +686,8 @@ struct PrView: View {
                     .accessibilityLabel("Triage")
             }
             if let link = URL(string: url) {
-                Link(destination: link) { Image(systemName: "safari") }.accessibilityLabel("Open on GitHub")
+                // Straight to the system: through openURL, a pull request's address would come back here.
+                Button { UIApplication.shared.open(link) } label: { Image(systemName: "safari") }.accessibilityLabel("Open on GitHub")
             }
         }
     }
@@ -671,6 +706,10 @@ struct PrView: View {
                 if pr.review == "APPROVED" { Label("Approved", systemImage: "hand.thumbsup.fill").foregroundStyle(.green) }
                 if pr.review == "CHANGES_REQUESTED" { Label("Changes asked", systemImage: "exclamationmark.bubble.fill").foregroundStyle(.orange) }
                 if pr.draft { Text("draft").foregroundStyle(.secondary) }
+                if let state = detail?.state, state == "merged" || state == "closed" {
+                    Label(state, systemImage: state == "merged" ? "arrow.triangle.merge" : "xmark.circle")
+                        .foregroundStyle(state == "merged" ? .purple : .secondary)
+                }
                 if pr.verdict == .land { Image(systemName: "flag.fill").foregroundStyle(.green).accessibilityLabel("Want it landed") }
                 if pr.verdict == .boring { Image(systemName: "moon.zzz.fill").foregroundStyle(.secondary).accessibilityLabel("Boring") }
             }
@@ -680,7 +719,7 @@ struct PrView: View {
                 if let labels = detail?.labels, !labels.isEmpty { Text(labels.joined(separator: " · ")) }
             }
             .font(.subheadline.monospaced()).foregroundStyle(.secondary)
-            if !pr.mine {
+            if !pr.mine, feed.prs.contains(where: { $0.url == url }) {
                 Text("Asks for your review").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
                     .background(.blue.opacity(0.2), in: Capsule())
             }
@@ -727,7 +766,7 @@ struct MarkdownText: View {
     init(_ text: String) { blocks = Markdown.blocks(text) }
 
     private func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        Links.linked((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
     }
 
     var body: some View {
@@ -760,5 +799,21 @@ struct MarkdownText: View {
             }
         }
         .textSelection(.enabled)
+    }
+}
+
+/// Links followed in this screen: a GitHub pull request's opens in the app's own reader, pushed
+/// onto this stack; anything else goes to the browser.
+struct OpensPullRequests: ViewModifier {
+    @State private var pr: String?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openURL, OpenURLAction { url in
+                guard let found = Links.pullRequest(url) else { return .systemAction }
+                pr = found
+                return .handled
+            })
+            .navigationDestination(item: $pr) { PrView(url: $0) }
     }
 }

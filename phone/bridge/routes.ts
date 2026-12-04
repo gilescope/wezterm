@@ -1,6 +1,6 @@
 import { tokenMatches } from './auth';
 import { type Posts, headlines } from './posts';
-import { type Checkout, type Pr, type PrDetail, type Verdicts, triaged } from './prs';
+import { type Checkout, type Pr, type PrDetail, type Verdicts, detailQuery, triaged } from './prs';
 import { ORG, type Tab } from './tabs';
 
 export type Request = { method: string; path: string; query: Record<string, string>; auth?: string | null; body?: string };
@@ -20,8 +20,8 @@ export type Deps = {
   avatar: (org: string) => Promise<Uint8Array | undefined>;
   /** My open pull requests and those asking for my review; the verdicts given them; the tabs' branches. */
   prs: () => Promise<Pr[]>;
-  /** One of those in full, from the git-bug store; undefined when it holds no such pull request. */
-  prDetail: (pr: Pr) => Promise<PrDetail | undefined>;
+  /** A pull request in full, by address, from the git-bug store; undefined when it holds no such one. */
+  prDetail: (url: string) => Promise<(PrDetail & { pr: Pr }) | undefined>;
   verdicts: Verdicts;
   checkouts: () => Promise<Checkout[]>;
 };
@@ -71,14 +71,14 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
     return { status: 200, body: { prs: triaged(prs, deps.verdicts, checkouts) } };
   }
 
-  // Only one of the listed pull requests: the bridge is no reader of any repository's.
+  // Any pull request the git-bug store holds, read from there: the list's, or one a tab linked to.
   if (method === 'GET' && path === '/v1/prs/detail') {
-    const [prs, checkouts] = await Promise.all([deps.prs(), deps.checkouts()]);
-    const pr = triaged(prs, deps.verdicts, checkouts).find((candidate) => candidate.url === request.query.url);
-    if (!pr) return fail(404, 'not one of the pull requests listed');
-    const detail = await deps.prDetail(pr);
-    if (!detail) return fail(404, `the git-bug store has no ${pr.repo} pull request ${pr.number} yet; it syncs every 30 minutes`);
-    return { status: 200, body: { pr, ...detail } };
+    const url = request.query.url ?? '';
+    if (!detailQuery(url)) return fail(400, 'url must be a pull request: https://github.com/<owner>/<repo>/pull/<n>');
+    const [found, checkouts] = await Promise.all([deps.prDetail(url), deps.checkouts()]);
+    if (!found) return fail(404, `the git-bug store has no ${url}: its repository is not mirrored, or the sync (every 30 minutes) has not reached it`);
+    const [pr] = triaged([found.pr], deps.verdicts, checkouts);
+    return { status: 200, body: { ...found, pr } };
   }
 
   if (method === 'POST' && path === '/v1/prs/verdict') {

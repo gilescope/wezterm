@@ -14,7 +14,7 @@ import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
 import { type Post, Posts } from './posts';
-import { type Checkout, GITBUG_QUERY, PR_DETAIL_QUERY, type Pr, Verdicts, parseDetail, parseGitBug } from './prs';
+import { type Checkout, GITBUG_QUERY, PR_DETAIL_QUERY, type Pr, Verdicts, detailQuery, parseDetail, parseGitBug } from './prs';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
@@ -201,7 +201,10 @@ async function gitBug(query: string, variables?: Record<string, string>) {
 }
 
 const prs = minuteCache(async (): Promise<Pr[]> => parseGitBug(await gitBug(GITBUG_QUERY)));
-const prDetail = async (pr: Pr) => parseDetail(await gitBug(PR_DETAIL_QUERY, { repo: pr.repo, id: pr.id }));
+const prDetail = async (url: string) => {
+  const variables = detailQuery(url);
+  return variables && parseDetail(await gitBug(PR_DETAIL_QUERY, variables));
+};
 
 /** Each main tab's repo (origin's owner/name) and branch, to find the tab a pull request is worked on in. */
 const checkouts = minuteCache(async (): Promise<Checkout[]> => {

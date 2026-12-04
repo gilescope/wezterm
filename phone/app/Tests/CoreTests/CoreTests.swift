@@ -199,4 +199,27 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Markdown.blocks("```\nnever closed"), [.code("never closed")])
         XCTAssertEqual(Markdown.blocks(""), [])
     }
+
+    func testAPullRequestLinkIsKnownWhereverItPoints() {
+        let pr = { (text: String) in Links.pullRequest(URL(string: text)!) }
+        XCTAssertEqual(pr("https://github.com/acme/w/pull/12"), "https://github.com/acme/w/pull/12")
+        XCTAssertEqual(pr("https://github.com/acme/w/pull/12/files#diff-1"), "https://github.com/acme/w/pull/12")
+        XCTAssertEqual(pr("https://github.com/acme/w/pull/12#issuecomment-9"), "https://github.com/acme/w/pull/12")
+        XCTAssertNil(pr("https://github.com/acme/w/issues/12"))
+        XCTAssertNil(pr("https://evil.example/acme/w/pull/12"))
+        XCTAssertNil(pr("http://github.com/acme/w/pull/12"))
+    }
+
+    func testBareAddressesInTextAreFoundWithoutTheirPunctuation() {
+        let text = "see https://x.io/a?b=1, and (https://github.com/a/b/pull/2). Not main.ts or www.x.io"
+        XCTAssertEqual(Links.find(in: text).map { $0.1.absoluteString }, ["https://x.io/a?b=1", "https://github.com/a/b/pull/2"])
+        XCTAssertEqual(Links.find(in: text).map { String(text[$0.0]) }, ["https://x.io/a?b=1", "https://github.com/a/b/pull/2"])
+    }
+
+    func testMarkdownLinksAreKeptAndBareOnesAdded() throws {
+        let text = try AttributedString(markdown: "[the PR](https://a.io/1) then https://b.io/2",
+                                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        let links = Links.linked(text).runs.compactMap(\.link).map(\.absoluteString)
+        XCTAssertEqual(links, ["https://a.io/1", "https://b.io/2"])
+    }
 }

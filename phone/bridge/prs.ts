@@ -11,12 +11,26 @@ export type Checkout = { pane: number; repo: string; branch: string };
 /** Asked of the local git-bug server (`git-bug webui --root ~/git/org1/direct`), the one
  *  process that talks to GitHub: every repository at once, answered from its own store, so
  *  the list works offline and costs GitHub nothing. `live` is its cached current state. */
+const WHO = 'author { login displayName }';
+const BUG = `id title status originUrl headRef lastEdit ${WHO} live { reviewRequests reviewDecision checks isDraft updatedAt }`;
 export const GITBUG_QUERY = `{ githubViewer repositories(first: 1000) { nodes { name
-  allBugs(query: "kind:pr status:open status:draft", first: 1000) { nodes {
-    id title status originUrl headRef lastEdit author { login }
-    live { reviewRequests reviewDecision checks isDraft updatedAt } } } } } }`;
+  allBugs(query: "kind:pr status:open status:draft", first: 1000) { nodes { ${BUG} } } } } }`;
 
 const CHECKS: Record<string, Checks> = { SUCCESS: 'pass', FAILURE: 'fail', ERROR: 'fail', PENDING: 'pending', EXPECTED: 'pending' };
+
+// biome-ignore lint/suspicious/noExplicitAny: the server's answer, read defensively
+function toPr(repo: string, bug: any, me: string): Pr | undefined {
+  const url: string = bug?.originUrl ?? '';
+  const number = Number(/\/pull\/(\d+)$/.exec(url)?.[1]);
+  if (!number) return undefined;
+  const live = bug.live ?? {};
+  return {
+    id: bug.id ?? '', repo, number, title: bug.title ?? '', url, draft: bug.status === 'DRAFT' || Boolean(live.isDraft),
+    checks: CHECKS[live.checks] ?? 'none', review: live.reviewDecision ?? '',
+    updated: Date.parse(live.updatedAt ?? bug.lastEdit) || 0, branch: (bug.headRef ?? '').replace(/^refs\/heads\//, ''),
+    mine: Boolean(me) && bug.author?.login === me,
+  };
+}
 
 /** Mine, and those whose review is requested from me by name (team requests run to hundreds).
  *  Without the viewer's login nothing is mine, so the answer is empty rather than everyone's. */
@@ -24,42 +38,40 @@ const CHECKS: Record<string, Checks> = { SUCCESS: 'pass', FAILURE: 'fail', ERROR
 export function parseGitBug(answer: any): Pr[] {
   const me = answer?.data?.githubViewer;
   if (!me) return [];
-  const prs: Pr[] = [];
-  for (const repo of answer.data.repositories?.nodes ?? []) {
-    for (const bug of repo?.allBugs?.nodes ?? []) {
-      const url: string = bug?.originUrl ?? '';
-      const number = Number(/\/pull\/(\d+)$/.exec(url)?.[1]);
-      const live = bug.live ?? {};
-      const mine = bug.author?.login === me;
-      if (!number || !(mine || (live.reviewRequests ?? []).includes(me))) continue;
-      prs.push({
-        id: bug.id ?? '', repo: repo.name, number, title: bug.title ?? '', url, draft: bug.status === 'DRAFT' || Boolean(live.isDraft),
-        checks: CHECKS[live.checks] ?? 'none', review: live.reviewDecision ?? '',
-        updated: Date.parse(live.updatedAt ?? bug.lastEdit) || 0, branch: (bug.headRef ?? '').replace(/^refs\/heads\//, ''), mine,
-      });
-    }
-  }
-  return prs;
+  return (answer.data.repositories?.nodes ?? []).flatMap((repo: { name: string; allBugs?: { nodes?: unknown[] } }) =>
+    (repo?.allBugs?.nodes ?? []).flatMap((bug) => {
+      const pr = toPr(repo.name, bug, me);
+      return pr && (pr.mine || ((bug as { live?: { reviewRequests?: string[] } }).live?.reviewRequests ?? []).includes(me)) ? [pr] : [];
+    }));
 }
 
 /** What one pull request says: its description, then comments, reviews and line notes. */
 export type PrEvent = { kind: 'comment' | 'review' | 'note'; who: string; at: number; text: string; state?: string; path?: string; line?: number };
-export type PrDetail = { base: string; labels: string[]; author: string; body: string; events: PrEvent[] };
+export type PrDetail = { state: string; base: string; labels: string[]; author: string; body: string; events: PrEvent[] };
 
-const WHO = 'author { login displayName }';
-/** One pull request from the git-bug store, by repository and id: offline, like the list. */
-export const PR_DETAIL_QUERY = `query ($repo: String!, $id: String!) { repository(ref: $repo) { bug(prefix: $id) {
-  baseRef labels { name } ${WHO}
+/** One pull request from the git-bug store, found by the address it was imported from: any
+ *  pull request in a mirrored repository, mine or not, open or long merged. Offline, like the list. */
+export const PR_DETAIL_QUERY = `query ($repo: String!, $q: String!) { githubViewer repository(ref: $repo) { name
+  allBugs(query: $q, first: 1) { nodes { ${BUG} baseRef mergeCommit labels { name }
   timeline(first: 500) { nodes { __typename
     ... on BugCreateTimelineItem { message createdAt ${WHO} }
     ... on BugAddCommentTimelineItem { message createdAt ${WHO} }
     ... on BugAddReviewTimelineItem { state body date ${WHO} }
-    ... on BugAddReviewCommentTimelineItem { body path startLine date ${WHO} } } } } } }`;
+    ... on BugAddReviewCommentTimelineItem { body path startLine date ${WHO} } } } } } } }`;
+
+/** The variables for PR_DETAIL_QUERY. git-bug's query language has no escaping, so the address
+ *  is spliced in only when it is plainly a pull request's: nothing in it can close the quotes. */
+export function detailQuery(url: string): { repo: string; q: string } | undefined {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+$/.exec(url);
+  return match ? { repo: match[1], q: `kind:pr metadata:github-url:"${url}"` } : undefined;
+}
 
 // biome-ignore lint/suspicious/noExplicitAny: the server's answer, read defensively
-export function parseDetail(answer: any): PrDetail | undefined {
-  const bug = answer?.data?.repository?.bug;
-  if (!bug) return undefined;
+export function parseDetail(answer: any): (PrDetail & { pr: Pr }) | undefined {
+  const repo = answer?.data?.repository;
+  const bug = repo?.allBugs?.nodes?.[0];
+  const pr = bug && toPr(repo.name, bug, answer.data.githubViewer ?? '');
+  if (!pr) return undefined;
   // biome-ignore lint/suspicious/noExplicitAny: as above
   const who = (item: any) => item?.author?.login || item?.author?.displayName || 'someone';
   let body = '';
@@ -80,6 +92,7 @@ export function parseDetail(answer: any): PrDetail | undefined {
   }
   events.sort((a, b) => a.at - b.at);
   return {
+    pr, state: bug.mergeCommit ? 'merged' : String(bug.status ?? '').toLowerCase(),
     base: (bug.baseRef ?? '').replace(/^refs\/heads\//, ''), labels: (bug.labels ?? []).map((label: { name: string }) => label.name),
     author: who(bug), body, events,
   };

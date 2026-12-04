@@ -152,6 +152,8 @@ struct PrDetail: Codable, Equatable {
     }
 
     var pr: Pr
+    /// open, draft, closed or merged.
+    var state: String?
     var base: String
     var labels: [String]
     var author: String

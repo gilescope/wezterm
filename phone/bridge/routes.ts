@@ -1,9 +1,10 @@
 import { tokenMatches } from './auth';
 import { type Posts, headlines } from './posts';
-import type { Tab } from './tabs';
+import { type Checkout, type Pr, type PrDetail, type Verdicts, detailQuery, triaged } from './prs';
+import { ORG, type Tab } from './tabs';
 
 export type Request = { method: string; path: string; query: Record<string, string>; auth?: string | null; body?: string };
-export type Reply = { status: number; body: unknown };
+export type Reply = { status: number; body: unknown; type?: string };
 export type Deps = {
   token: string;
   tabs: () => Tab[];
@@ -13,9 +14,20 @@ export type Deps = {
   /** Panes the phone opted in to being read and summarised. */
   watched: (pane: number) => boolean;
   watch: (pane: number, on: boolean) => void;
+  /** The last `lines` lines of a pane, screen and scrollback, as plain text. */
+  screen: (pane: number, lines: number) => Promise<string>;
+  /** An org's GitHub picture, as PNG bytes; undefined when there is none to be had. */
+  avatar: (org: string) => Promise<Uint8Array | undefined>;
+  /** My open pull requests and those asking for my review; the verdicts given them; the tabs' branches. */
+  prs: () => Promise<Pr[]>;
+  /** A pull request in full, by address, from the git-bug store; undefined when it holds no such one. */
+  prDetail: (url: string) => Promise<(PrDetail & { pr: Pr }) | undefined>;
+  verdicts: Verdicts;
+  checkouts: () => Promise<Checkout[]>;
 };
 
 const MAX_MESSAGE = 4000;
+const SCREEN_LINES = 500, MAX_SCREEN_LINES = 5000;
 // Tab and newline are a person's typing; any other control character could drive the terminal.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 
@@ -41,6 +53,56 @@ export async function handle(request: Request, deps: Deps): Promise<Reply> {
 
   if (method === 'GET' && path === '/v1/headlines') {
     return { status: 200, body: { headlines: headlines(deps.posts.list({ pane: number(request.query.pane) })) } };
+  }
+
+  // The whole terminal, for reading on the phone. Not the opt-in's business: that governs
+  // what goes to Claude, and this goes only to the owner.
+  const screen = /^\/v1\/tabs\/(\d+)\/screen$/.exec(path);
+  if (method === 'GET' && screen) {
+    const tab = deps.tabs().find((candidate) => candidate.pane === Number(screen[1]));
+    if (!tab) return fail(404, 'no main tab with that pane');
+    const lines = Math.min(number(request.query.lines) || SCREEN_LINES, MAX_SCREEN_LINES);
+    const text = (await deps.screen(tab.pane, lines)).replace(/[ \t]+$/gm, '').replace(/\n+$/, '');
+    return { status: 200, body: { pane: tab.pane, text, at: deps.now() } };
+  }
+
+  if (method === 'GET' && path === '/v1/prs') {
+    const [prs, checkouts] = await Promise.all([deps.prs(), deps.checkouts()]);
+    return { status: 200, body: { prs: triaged(prs, deps.verdicts, checkouts) } };
+  }
+
+  // Any pull request the git-bug store holds, read from there: the list's, or one a tab linked to.
+  if (method === 'GET' && path === '/v1/prs/detail') {
+    const url = request.query.url ?? '';
+    if (!detailQuery(url)) return fail(400, 'url must be a pull request: https://github.com/<owner>/<repo>/pull/<n>');
+    const [found, checkouts] = await Promise.all([deps.prDetail(url), deps.checkouts()]);
+    if (!found) return fail(404, `the git-bug store has no ${url}: its repository is not mirrored, or the sync (every 30 minutes) has not reached it`);
+    const [pr] = triaged([found.pr], deps.verdicts, checkouts);
+    return { status: 200, body: { ...found, pr } };
+  }
+
+  if (method === 'POST' && path === '/v1/prs/verdict') {
+    let asked: { url?: unknown; verdict?: unknown };
+    try {
+      asked = JSON.parse(request.body ?? '');
+    } catch {
+      return fail(400, 'body must be JSON: {"url": "...", "verdict": "boring" | "land" | null}');
+    }
+    const { url, verdict } = asked;
+    if (verdict !== null && verdict !== 'boring' && verdict !== 'land') return fail(400, 'verdict must be "boring", "land" or null');
+    if (typeof url !== 'string' || !(await deps.prs()).some((pr) => pr.url === url)) return fail(400, 'not one of the pull requests listed');
+    deps.verdicts.set(url, verdict, deps.now());
+    return { status: 200, body: { url, verdict } };
+  }
+
+  // Only the orgs the tabs are in: the bridge is no proxy for fetching anything from GitHub.
+  const avatar = /^\/v1\/orgs\/([^/]+)\/avatar$/.exec(path);
+  if (method === 'GET' && avatar) {
+    const org = avatar[1];
+    if (!ORG.test(org) || !deps.tabs().some((tab) => tab.org === org)) return fail(404, 'no tab is in that org');
+    const png = await deps.avatar(org);
+    if (!png) return fail(404, 'no picture for that org');
+    return { status: 200, body: png, type: png[0] === 0xff && png[1] === 0xd8 ? 'image/jpeg' : 'image/png' };
   }
 
   const message = /^\/v1\/tabs\/(\d+)\/message$/.exec(path);

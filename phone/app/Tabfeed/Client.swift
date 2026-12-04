@@ -1,6 +1,8 @@
 import Foundation
 import Security
 
+private struct VerdictReply: Decodable { var url: String }
+
 struct BridgeError: LocalizedError {
     var errorDescription: String?
 }
@@ -26,6 +28,16 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
               Pin.matches(certificate: SecCertificateCopyData(leaf) as Data, pin: pairing.pin)
         else { return (.cancelAuthenticationChallenge, nil) }
         return (.useCredential, URLCredential(trust: trust))
+    }
+
+    /// Raw bytes from the bridge, e.g. an org's picture.
+    func bytes(_ path: String) async throws -> Data {
+        guard let url = pairing.url(path: path, query: [:]) else { throw BridgeError(errorDescription: "Bad address.") }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError(errorDescription: "No picture.") }
+        return data
     }
 
     private func call<Reply: Decodable>(_ path: String, query: [String: String] = [:], body: Data? = nil) async throws -> Reply {
@@ -61,6 +73,17 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
         let body = try JSONEncoder().encode(["on": on])
         return (try await call("/v1/tabs/\(pane)/watch", body: body) as Watching).watched
     }
+
+    func prs() async throws -> [Pr] { (try await call("/v1/prs") as PrList).prs }
+
+    func prDetail(_ url: String) async throws -> PrDetail { try await call("/v1/prs/detail", query: ["url": url]) }
+
+    func judge(_ url: String, _ verdict: Pr.Verdict?) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["url": url, "verdict": verdict?.rawValue ?? NSNull()])
+        let _: VerdictReply = try await call("/v1/prs/verdict", body: body)
+    }
+
+    func screen(of pane: Int) async throws -> Screen { try await call("/v1/tabs/\(pane)/screen") }
 
     func react(_ emoji: String, to post: Int) async throws -> Post {
         let body = try JSONEncoder().encode(["emoji": emoji])

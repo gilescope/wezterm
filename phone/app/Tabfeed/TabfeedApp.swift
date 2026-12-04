@@ -25,18 +25,21 @@ struct TabfeedApp: App {
 
 struct HomeView: View {
     @Environment(Feed.self) private var feed
-    // `-screen tabs` or `-screen <pane>` opens there: only used to look at screens in the simulator.
-    @State private var showTabs = UserDefaults.standard.string(forKey: "screen") == "tabs"
+    // `-screen tabs|prs` or `-screen <pane>` opens there: only used to look at screens in the simulator.
+    @State private var screen = ["tabs", "prs"].contains(UserDefaults.standard.string(forKey: "screen")) ? UserDefaults.standard.string(forKey: "screen")! : "feed"
     @State private var path: [Int] = (UserDefaults.standard.string(forKey: "screen").flatMap(Int.init)).map { [$0] } ?? []
 
     var body: some View {
-        TabView(selection: $showTabs) {
+        TabView(selection: $screen) {
             NavigationStack(path: $path) { FeedView() }
                 .tabItem { Label("Feed", systemImage: "text.bubble") }
-                .tag(false)
+                .tag("feed")
             NavigationStack { TabsView() }
                 .tabItem { Label("Tabs", systemImage: "square.stack") }
-                .tag(true)
+                .tag("tabs")
+            NavigationStack { PrsView() }
+                .tabItem { Label("PRs", systemImage: "arrow.triangle.pull") }
+                .tag("prs")
         }
         .task { await feed.keepFresh() }
     }

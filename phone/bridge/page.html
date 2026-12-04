@@ -102,6 +102,23 @@
   li .then { grid-column: 3; font: 13px/1.6 var(--data); color: var(--faint); }
   .react { margin-left: 8px; font-style: normal; }
 
+  /* Progress update: quiet until there is news, then the button carries the star colour. */
+  .update { display: flex; align-items: center; gap: 18px; }
+  .update p { margin: 0; } .update .sub { font: 13px/1.5 var(--data); color: var(--faint); }
+  button.act { margin-left: auto; flex: none; padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent;
+    color: var(--soft); font: 600 13px/1 var(--data); letter-spacing: .04em; cursor: pointer; transition: border-color .2s, color .2s, box-shadow .2s; }
+  button.act:hover { border-color: var(--blue); color: var(--blue); }
+  button.act.nudge { border-color: var(--star); color: var(--star); box-shadow: 0 0 18px var(--glow); }
+  button.act:disabled { opacity: .5; cursor: progress; }
+  .draft { margin-top: 18px; display: grid; gap: 12px; }
+  .draft textarea { width: 100%; min-height: 180px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; resize: vertical;
+    background: transparent; color: var(--ink); font: 15px/1.6 var(--data); }
+  .draft textarea:focus { outline: none; border-color: var(--blue); }
+  .draft .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .draft select { background: var(--night); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 13px/1 var(--data); }
+  .draft .warn { font: 13px/1.5 var(--data); color: var(--amber); }
+  .draft .row button.act { margin-left: 0; }
+  .draft .row .push { margin-left: auto; }
   .problem { margin: 0 0 28px; padding: 2px 0 2px 16px; border-left: 2px solid var(--crimson); color: var(--crimson); font: 14px/1.6 var(--data); }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   @media (max-width: 600px) {
@@ -148,6 +165,26 @@
     <p id="progress"></p>
   </section>
 
+  <section id="update-row" hidden>
+    <h2 class="head">.progress update</h2>
+    <div class="update">
+      <div>
+        <p id="update-news"></p>
+        <p class="sub" id="update-last"></p>
+      </div>
+      <button class="act" id="update-draft">Draft update</button>
+    </div>
+    <div class="draft" id="draft" hidden>
+      <textarea id="draft-text" aria-label="Progress update, as it will be posted"></textarea>
+      <div class="row">
+        <span class="warn">⚠︎ Posts as you on GitHub, where it may be public. Read it first.</span>
+        <select id="draft-target" aria-label="Post to"></select>
+        <button class="act push" id="draft-discard">Discard</button>
+        <button class="act nudge" id="draft-post">Post</button>
+      </div>
+    </div>
+  </section>
+
   <section>
     <h2 class="head">.summaries</h2>
     <div class="switch">
@@ -178,7 +215,10 @@
       headers: { Authorization: `Bearer ${token}`, ...(body && { 'Content-Type': 'application/json' }) },
       body: body && JSON.stringify(body),
     });
-    if (!reply.ok) throw new Error(reply.status === 401 ? 'This tab’s link is out of date. Close the Summary tab; it is made afresh.' : `The bridge said ${reply.status}.`);
+    if (!reply.ok) {
+      const said = await reply.json().catch(() => ({}));
+      throw new Error(reply.status === 401 ? 'This tab’s link is out of date. Close the Summary tab; it is made afresh.' : `The bridge said ${reply.status}${said.error ? `: ${said.error}` : ''}.`);
+    }
     return reply.json();
   }
 
@@ -263,6 +303,52 @@
     } catch (error) { show('problem', `✗ ${error.message}`); }
   });
 
+  // ---- Progress update: drafted here, edited by you, posted only by your press of Post. ----
+  let targets = [];
+  async function drawUpdate() {
+    const info = await call(`/v1/tabs/${pane}/update`);
+    targets = info.targets;
+    $('update-row').hidden = targets.length === 0;
+    if (!targets.length) return;
+    const n = info.news;
+    $('update-news').textContent = n ? `${n} new ${n === 1 ? 'summary' : 'summaries'} since the last update` : 'Nothing new since the last update';
+    const last = $('update-last');
+    last.replaceChildren();
+    if (info.last) {
+      last.append(`last posted ${age(info.last.at)} to `);
+      const link = el('a', '', prLabel(info.last.url)); link.href = info.last.url; link.rel = 'noreferrer'; link.target = '_blank';
+      last.append(link);
+    } else last.append('none posted from here yet');
+    $('update-draft').classList.toggle('nudge', n > 0 && $('draft').hidden);
+  }
+  $('update-draft').addEventListener('click', async () => {
+    const button = $('update-draft');
+    button.disabled = true; button.textContent = 'Drafting…';
+    try {
+      const { text } = await call(`/v1/tabs/${pane}/update/draft`, {});
+      $('draft-text').value = text || '';
+      $('draft-target').replaceChildren(...targets.map((url) => { const o = el('option', '', prLabel(url).replace(' ↗', '')); o.value = url; return o; }));
+      postLabel();
+      $('draft').hidden = false; button.classList.remove('nudge');
+      $('draft-text').focus();
+    } catch (error) { show('problem', `✗ ${error.message}`); }
+    button.disabled = false; button.textContent = 'Draft update';
+  });
+  const postLabel = () => { $('draft-post').textContent = `Post to ${prLabel($('draft-target').value).replace(' ↗', '')}`; };
+  $('draft-target').addEventListener('change', postLabel);
+  $('draft-discard').addEventListener('click', () => { $('draft').hidden = true; drawUpdate().catch(() => {}); });
+  $('draft-post').addEventListener('click', async () => {
+    const post = $('draft-post'), text = $('draft-text').value.trim();
+    if (!text) return;
+    post.disabled = true; post.textContent = 'Posting…';
+    try {
+      const { url } = await call(`/v1/tabs/${pane}/update`, { target: $('draft-target').value, text });
+      $('draft').hidden = true;
+      await drawUpdate();
+    } catch (error) { show('problem', `✗ ${error.message}`); }
+    post.disabled = false; postLabel();
+  });
+
   const STATUS = { running: '⟳ running', review: '⌖ in review', blocked: '✗ blocked', idle: '⏸︎ idle', done: '◈ done' };
   let context;
   async function refresh() {
@@ -283,11 +369,16 @@
         if (where.childNodes.length) where.append(el('span', 'sep', '·'));
         where.append(part);
       }
-      if (context.ref) {
+      // The pull request and the issues the work is for, else whatever the stack entry points at.
+      const links = [...(context.pr ? [context.pr.url] : []), ...(context.issues ?? [])];
+      if (!links.length && context.ref) links.push(context.ref);
+      for (const url of links) {
         if (where.childNodes.length) where.append(el('span', 'sep', '·'));
-        const link = el('a', '', prLabel(context.ref)); link.href = context.ref; link.rel = 'noreferrer';
+        const state = context.pr?.url === url && context.pr.state !== 'OPEN' ? ` (${context.pr.state.toLowerCase()})` : '';
+        const link = el('a', '', prLabel(url) + state); link.href = url; link.rel = 'noreferrer'; link.target = '_blank';
         where.append(link);
       }
+      await drawUpdate();
       watched = tab.watched;
       drawSwitch();
 
@@ -336,12 +427,14 @@
       }
 
       $('history-section').hidden = posts.length === 0;
-      $('history').replaceChildren(...posts.map((post) => {
+      // Oldest first, as the terminal reads: the latest line sits at the foot of the page.
+      $('history').replaceChildren(...posts.toReversed().map((post) => {
         const item = el('li', post.mine ? 'mine' : post.asks ? 'ask' : '');
         const time = el('time', '', clock(post.at)); time.title = age(post.at);
         const said = el('p', '', post.text);
         if (post.reaction) said.append(el('span', 'react', post.reaction));
-        item.append(time, el('span', 'mark', post.mine ? '▸' : post.asks ? '⚠︎' : '◈'), said);
+        const mark = post.mine ? '▸' : post.asks ? '⚠︎' : { warn: '⚠︎', err: '✗', run: '⟳', ok: '◈' }[post.level] ?? '◈';
+        item.append(time, el('span', 'mark', mark), said);
         if (post.next && !post.asks) item.append(el('span', 'then', `▸ ${post.next}`));
         return item;
       }));

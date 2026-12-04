@@ -5,16 +5,20 @@
 //   bun main.ts pair    show the QR code the phone scans
 //   bun main.ts page-url PANE   the Summary page of a main tab, for a browser tab on this Mac
 import { X509Certificate, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { Journal, announcedPost, lastAnnounced } from './announced';
+import { cachedAvatar } from './avatars';
 import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
-import { Posts } from './posts';
+import { type Post, Posts } from './posts';
+import { type Checkout, GITBUG_QUERY, PR_DETAIL_QUERY, type Pr, Verdicts, detailQuery, parseDetail, parseGitBug } from './prs';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
+import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 
 const env = process.env;
@@ -27,18 +31,22 @@ const EVERY_MS = Number(env.TABFEED_EVERY ?? 120) * 1000;
 const MIN_NEWS = Number(env.TABFEED_MIN_NEWS ?? 80); // characters; less is a prompt or a spinner
 const MODEL = env.TABFEED_MODEL ?? 'haiku';
 const WEZTERM = env.TABFEED_WEZTERM ?? 'wezterm';
+// Where `announcer` journals what it said (its state dir; see announcer's queue.rs).
+const SAID = env.TABFEED_SAID ?? join(env.XDG_RUNTIME_DIR ?? join(homedir(), '.local/state'), 'announcer/said.jsonl');
+// The git-bug server (launchd com.gilescope.git-bug-webui) that holds every PR offline.
+const GITBUG = env.TABFEED_GITBUG ?? 'http://127.0.0.1:8645/graphql';
 const CLAUDE = env.TABFEED_CLAUDE ?? join(homedir(), '.local/bin/claude');
 
 const path = (name: string) => join(STATE, name);
 
-function writePrivate(name: string, data: string) {
-  const temp = path(`.${name}.tmp`);
+function writePrivate(name: string, data: string | Uint8Array) {
+  const temp = join(dirname(path(name)), `.${basename(name)}.tmp`); // beside it: a rename never crosses folders
   writeFileSync(temp, data, { mode: 0o600 });
   renameSync(temp, path(name)); // atomic: a crash never leaves half a file
 }
 
-async function run(cmd: string[], input?: string, timeoutMs = 15_000): Promise<string> {
-  const child = Bun.spawn(cmd, { stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe', cwd: STATE });
+async function run(cmd: string[], input?: string, timeoutMs = 15_000, cwd = STATE): Promise<string> {
+  const child = Bun.spawn(cmd, { stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe', cwd });
   const timer = setTimeout(() => child.kill(), timeoutMs);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   clearTimeout(timer);
@@ -103,14 +111,20 @@ async function context(tab: Tab): Promise<Context> {
     home: homedir(),
     toplevel: () => git('rev-parse', '--show-toplevel'),
     branch: () => git('branch', '--show-current'),
-    pr: async (url) => {
+    pr: async (target, cwd) => {
       try {
-        const pr = JSON.parse(await run(['gh', 'pr', 'view', url, '--json', 'state,isDraft,reviewDecision,statusCheckRollup']));
+        // A branch is looked up in the checkout's own origin first: in a fork, gh's default is
+        // the upstream, where a branch of ours has no pull request.
+        const origin = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec((await git('remote', 'get-url', 'origin')) ?? '')?.[1];
+        const where = target.startsWith('https://') || !origin ? [] : ['--repo', origin];
+        const fields = 'state,isDraft,reviewDecision,statusCheckRollup,url,closingIssuesReferences';
+        const pr = JSON.parse(await run(['gh', 'pr', 'view', target, ...where, '--json', fields], undefined, 15_000, cwd));
         const checks: { status?: string; conclusion?: string; state?: string }[] = pr.statusCheckRollup ?? [];
         const bad = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
         const failing = checks.filter((c) => bad.includes(c.conclusion ?? c.state ?? '')).length;
         const pending = checks.filter((c) => (c.status ? c.status !== 'COMPLETED' : c.state === 'PENDING' || c.state === 'EXPECTED')).length;
-        return { state: pr.state, draft: Boolean(pr.isDraft), review: pr.reviewDecision ?? '', failing, pending };
+        const issues: string[] = (pr.closingIssuesReferences ?? []).map((issue: { url?: string }) => issue.url).filter(Boolean);
+        return { state: pr.state, draft: Boolean(pr.isDraft), review: pr.reviewDecision ?? '', failing, pending, url: pr.url, issues };
       } catch {
         return undefined; // no gh, no network, no access: say nothing rather than guess
       }
@@ -123,11 +137,93 @@ async function context(tab: Tab): Promise<Context> {
   return found;
 }
 
+const claude = (system: string, prompt: string) =>
+  run([CLAUDE, '-p', '--model', MODEL, '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', '', '--system-prompt', system],
+    prompt, 90_000);
+
+/** A progress update drafted from the tab's summaries since the last one; the owner edits it before posting. */
+async function draft(tab: Tab, context: Context, news: Post[]): Promise<string> {
+  if (!news.length) return '';
+  const target = context.issues?.[0] ?? context.pr?.url ?? '';
+  return (await claude(UPDATE_SYSTEM, updatePrompt({ tab: tab.name, why: context.why, target, posts: news.slice(0, 40) }))).trim();
+}
+
+/** Comments on an issue or pull request as the Mac's gh user; gives the new comment's address. */
+async function comment(target: string, text: string): Promise<string> {
+  const kind = /\/pull\/\d+$/.test(target) ? 'pr' : 'issue';
+  return (await run(['gh', kind, 'comment', target, '--body-file', '-'], text, 30_000)).trim().split('\n').pop() ?? target;
+}
+
+/** An org's picture, kept in avatars/ under the state directory; the file's age is the picture's. */
+function avatar(org: string): Promise<Uint8Array | undefined> {
+  const file = path(`avatars/${org}.png`);
+  return cachedAvatar(org, {
+    now: Date.now,
+    read: async () => (existsSync(file) ? { at: statSync(file).mtimeMs, png: new Uint8Array(readFileSync(file)) } : undefined),
+    write: async (png) => {
+      mkdirSync(path('avatars'), { recursive: true, mode: 0o700 });
+      writePrivate(`avatars/${org}.png`, png);
+    },
+    fetch: async (url) => {
+      try {
+        const reply = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10_000) });
+        const png = new Uint8Array(await reply.arrayBuffer());
+        // A picture, and a small one (an org's is a PNG, a person's often a JPEG): nothing else.
+        const type = reply.headers.get('content-type') ?? '';
+        return reply.ok && /^image\/(png|jpeg)$/.test(type) && png.length < 512 * 1024 ? png : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  });
+}
+
+/** The answer of `get`, kept a minute: the phone asks every few seconds, GitHub need not hear it. */
+function minuteCache<T>(get: () => Promise<T>): () => Promise<T> {
+  let kept: { at: number; value: Promise<T> } | undefined;
+  return () => {
+    if (!kept || Date.now() - kept.at > 60_000) kept = { at: Date.now(), value: get() };
+    return kept.value;
+  };
+}
+
+/** Asks the git-bug server, which answers from its own store; a failure here never reaches GitHub. */
+async function gitBug(query: string, variables?: Record<string, string>) {
+  const reply = await fetch(GITBUG, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000),
+  }).catch((error) => {
+    throw new Error(`git-bug server not answering at ${GITBUG} (${error?.message ?? error}); is launchd's com.gilescope.git-bug-webui running?`);
+  });
+  const answer = await reply.json();
+  if (answer?.errors?.length) throw new Error(`git-bug server at ${GITBUG}: ${answer.errors[0].message}`);
+  return answer;
+}
+
+const prs = minuteCache(async (): Promise<Pr[]> => parseGitBug(await gitBug(GITBUG_QUERY)));
+const prDetail = async (url: string) => {
+  const variables = detailQuery(url);
+  return variables && parseDetail(await gitBug(PR_DETAIL_QUERY, variables));
+};
+
+/** Each main tab's repo (origin's owner/name) and branch, to find the tab a pull request is worked on in. */
+const checkouts = minuteCache(async (): Promise<Checkout[]> => {
+  const found = await Promise.all(tabs().map(async (tab) => {
+    const git = (...args: string[]) => run(['git', '-C', tab.cwd, ...args]).then((out) => out.trim(), () => '');
+    const [origin, branch] = await Promise.all([git('remote', 'get-url', 'origin'), git('branch', '--show-current')]);
+    const repo = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(origin)?.[1];
+    return repo && branch ? [{ pane: tab.pane, repo, branch }] : [];
+  }));
+  return found.flat();
+});
+
 async function serve() {
   const { token, localToken, cert, key } = await identity();
   const parent = parentPid(process.argv.slice(2));
   const posts = existsSync(path('posts.json')) ? Posts.from(readFileSync(path('posts.json'), 'utf8')) : new Posts();
   const save = () => writePrivate('posts.json', posts.dump());
+  const verdicts = existsSync(path('verdicts.json')) ? Verdicts.from(readFileSync(path('verdicts.json'), 'utf8')) : new Verdicts();
+  const updates = existsSync(path('updates.json')) ? Updates.from(readFileSync(path('updates.json'), 'utf8')) : new Updates();
   // Opt-in, per tab, from the phone. Kept in memory only: a restarted bridge reads nothing
   // until asked again (pane numbers are also reused, so a saved choice could hit another tab).
   const watched = new Set<number>();
@@ -138,6 +234,8 @@ async function serve() {
 
   const api = {
     token, tabs, posts, send, now: Date.now,
+    avatar, prs, prDetail, verdicts, checkouts,
+    screen: (pane: number, lines: number) => run(wez('get-text', '--pane-id', String(pane), '--start-line', String(-lines))),
     watched: (pane: number) => watched.has(pane),
     watch: (pane: number, on: boolean) => {
       if (on) watched.add(pane);
@@ -166,7 +264,11 @@ async function serve() {
       maxRequestBodySize: 16 * 1024,
       async fetch(request) {
         const reply = await handle(await asked(request), api).catch(failed);
-        if (request.method === 'POST' && reply.status === 200) save();
+        if (request.method === 'POST' && reply.status === 200) {
+          save();
+          writePrivate('verdicts.json', verdicts.dump());
+        }
+        if (reply.type) return new Response(reply.body as Uint8Array, { headers: { 'Content-Type': reply.type, 'Cache-Control': 'max-age=86400' } });
         return Response.json(reply.body, { status: reply.status });
       },
     });
@@ -175,10 +277,12 @@ async function serve() {
     Bun.serve({
       hostname: '127.0.0.1',
       port: LOCAL_PORT,
-      maxRequestBodySize: 1024,
+      maxRequestBodySize: 16 * 1024, // a progress update
       async fetch(request) {
         const page = readFileSync(join(import.meta.dir, 'page.html'), 'utf8');
-        const reply = await handleLocal(await asked(request), { port: LOCAL_PORT, page, context, api: { ...api, token: localToken } }).catch(failed);
+        const local = { port: LOCAL_PORT, page, context, updates, draft, comment, api: { ...api, token: localToken } };
+        const reply = await handleLocal(await asked(request), local).catch(failed);
+        if (request.method === 'POST' && reply.status === 200) writePrivate('updates.json', updates.dump());
         const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
         if ('html' in reply) {
           const policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";
@@ -206,6 +310,27 @@ async function serve() {
       }
     }, 3000);
   }
+  // Announcements join the feed under the tab that said them. Read whole lines only, by
+  // byte offset, so a multi-byte character is never split; a shrunk file was rotated.
+  const journal = new Journal(lastAnnounced(posts.list(), Date.now()));
+  let offset = 0;
+  setInterval(() => {
+    try {
+      if (!existsSync(SAID) || statSync(SAID).size === offset) return;
+      const bytes = readFileSync(SAID);
+      if (bytes.length < offset) offset = 0;
+      const end = bytes.lastIndexOf(0x0a) + 1;
+      if (end <= offset) return;
+      const said = journal.read(bytes.subarray(offset, end).toString('utf8'));
+      offset = end;
+      if (!said.length) return;
+      const known = tabs();
+      for (const s of said) posts.add(announcedPost(s, known));
+      save();
+    } catch (error) {
+      console.error(`announcements from ${SAID}: ${error instanceof Error ? error.message : error}`);
+    }
+  }, 3000);
   console.log(`tabfeed bridge on ${BIND}:${PORT}; ${tabs().length} main tabs; none is read until the phone opts it in, then its session so far is summarised (looks every ${EVERY_MS / 1000}s)`);
 
   const look = watcher({
@@ -213,14 +338,7 @@ async function serve() {
     tabs,
     read: (pane) => run(wez('get-text', '--pane-id', String(pane), '--start-line', '-200')),
     summarise: async (tab, news, soFar) =>
-      parseVerdict(
-        await run(
-          [CLAUDE, '-p', '--model', MODEL, '--tools', '', '--no-session-persistence', '--strict-mcp-config',
-            '--setting-sources', '', '--system-prompt', SYSTEM],
-          summaryPrompt({ tab: tab.name, claude: tab.claude, text: news, soFar }),
-          90_000,
-        ),
-      ),
+      parseVerdict(await claude(SYSTEM, summaryPrompt({ tab: tab.name, claude: tab.claude, text: news, soFar }))),
     post: (tab, verdict) => {
       posts.add({ pane: tab.pane, tab: tab.name, at: Date.now(), ...verdict });
       save();

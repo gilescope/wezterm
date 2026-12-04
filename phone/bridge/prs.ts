@@ -2,7 +2,7 @@
 // boring or one I want landed. The verdict is mine alone; nothing is said to GitHub.
 
 export type Checks = 'pass' | 'fail' | 'pending' | 'none';
-export type Pr = { repo: string; number: number; title: string; url: string; draft: boolean; checks: Checks; review: string;
+export type Pr = { id: string; repo: string; number: number; title: string; url: string; draft: boolean; checks: Checks; review: string;
   updated: number; branch: string; mine: boolean };
 export type Verdict = 'boring' | 'land';
 /** The main tab whose checkout is on a branch: where a pull request is being worked on. */
@@ -13,7 +13,7 @@ export type Checkout = { pane: number; repo: string; branch: string };
  *  the list works offline and costs GitHub nothing. `live` is its cached current state. */
 export const GITBUG_QUERY = `{ githubViewer repositories(first: 1000) { nodes { name
   allBugs(query: "kind:pr status:open status:draft", first: 1000) { nodes {
-    title status originUrl headRef lastEdit author { login }
+    id title status originUrl headRef lastEdit author { login }
     live { reviewRequests reviewDecision checks isDraft updatedAt } } } } } }`;
 
 const CHECKS: Record<string, Checks> = { SUCCESS: 'pass', FAILURE: 'fail', ERROR: 'fail', PENDING: 'pending', EXPECTED: 'pending' };
@@ -33,13 +33,56 @@ export function parseGitBug(answer: any): Pr[] {
       const mine = bug.author?.login === me;
       if (!number || !(mine || (live.reviewRequests ?? []).includes(me))) continue;
       prs.push({
-        repo: repo.name, number, title: bug.title ?? '', url, draft: bug.status === 'DRAFT' || Boolean(live.isDraft),
+        id: bug.id ?? '', repo: repo.name, number, title: bug.title ?? '', url, draft: bug.status === 'DRAFT' || Boolean(live.isDraft),
         checks: CHECKS[live.checks] ?? 'none', review: live.reviewDecision ?? '',
         updated: Date.parse(live.updatedAt ?? bug.lastEdit) || 0, branch: (bug.headRef ?? '').replace(/^refs\/heads\//, ''), mine,
       });
     }
   }
   return prs;
+}
+
+/** What one pull request says: its description, then comments, reviews and line notes. */
+export type PrEvent = { kind: 'comment' | 'review' | 'note'; who: string; at: number; text: string; state?: string; path?: string; line?: number };
+export type PrDetail = { base: string; labels: string[]; author: string; body: string; events: PrEvent[] };
+
+const WHO = 'author { login displayName }';
+/** One pull request from the git-bug store, by repository and id: offline, like the list. */
+export const PR_DETAIL_QUERY = `query ($repo: String!, $id: String!) { repository(ref: $repo) { bug(prefix: $id) {
+  baseRef labels { name } ${WHO}
+  timeline(first: 500) { nodes { __typename
+    ... on BugCreateTimelineItem { message createdAt ${WHO} }
+    ... on BugAddCommentTimelineItem { message createdAt ${WHO} }
+    ... on BugAddReviewTimelineItem { state body date ${WHO} }
+    ... on BugAddReviewCommentTimelineItem { body path startLine date ${WHO} } } } } } }`;
+
+// biome-ignore lint/suspicious/noExplicitAny: the server's answer, read defensively
+export function parseDetail(answer: any): PrDetail | undefined {
+  const bug = answer?.data?.repository?.bug;
+  if (!bug) return undefined;
+  // biome-ignore lint/suspicious/noExplicitAny: as above
+  const who = (item: any) => item?.author?.login || item?.author?.displayName || 'someone';
+  let body = '';
+  const events: PrEvent[] = [];
+  for (const item of bug.timeline?.nodes ?? []) {
+    const at = Date.parse(item.createdAt ?? item.date) || 0;
+    switch (item.__typename) {
+      case 'BugCreateTimelineItem': body = item.message ?? ''; break;
+      case 'BugAddCommentTimelineItem': events.push({ kind: 'comment', who: who(item), at, text: item.message ?? '' }); break;
+      case 'BugAddReviewCommentTimelineItem':
+        events.push({ kind: 'note', who: who(item), at, text: item.body ?? '', path: item.path, line: item.startLine });
+        break;
+      case 'BugAddReviewTimelineItem':
+        // GitHub files every batch of line notes under an empty COMMENTED review: nothing to read.
+        if (item.body || item.state !== 'COMMENTED') events.push({ kind: 'review', who: who(item), at, text: item.body ?? '', state: item.state });
+        break;
+    }
+  }
+  events.sort((a, b) => a.at - b.at);
+  return {
+    base: (bug.baseRef ?? '').replace(/^refs\/heads\//, ''), labels: (bug.labels ?? []).map((label: { name: string }) => label.name),
+    author: who(bug), body, events,
+  };
 }
 
 /** To triage first (it wants a look), then the ones to land, then the boring; newest first in each. */

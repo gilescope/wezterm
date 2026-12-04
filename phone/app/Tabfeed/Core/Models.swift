@@ -106,7 +106,7 @@ struct Screen: Codable, Equatable {
 }
 
 /// A pull request to triage: mine, or one asking for my review.
-struct Pr: Codable, Identifiable, Equatable {
+struct Pr: Codable, Identifiable, Hashable {
     enum Verdict: String, Codable { case boring, land }
     var repo: String
     var number: Int
@@ -130,3 +130,31 @@ struct Pr: Codable, Identifiable, Equatable {
 }
 
 struct PrList: Codable { var prs: [Pr] }
+
+/// One pull request in full, as the git-bug store holds it: offline, like the list.
+struct PrDetail: Codable, Equatable {
+    struct Event: Codable, Equatable, Identifiable {
+        enum Kind: String, Codable { case comment, review, note }
+        var kind: Kind
+        var who: String
+        var at: Double
+        var text: String
+        /// A review's: APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED.
+        var state: String?
+        /// A line note's file and first line.
+        var path: String?
+        var line: Int?
+
+        var id: String { "\(kind)\(at)\(who)\(text.hashValue)" }
+        var date: Date { Date(timeIntervalSince1970: at / 1000) }
+        var place: String? { path.map { line.map { "\(path!):\($0)" } ?? $0 } }
+        var verdict: String? { kind == .review ? state?.lowercased().replacingOccurrences(of: "_", with: " ") : nil }
+    }
+
+    var pr: Pr
+    var base: String
+    var labels: [String]
+    var author: String
+    var body: String
+    var events: [Event]
+}

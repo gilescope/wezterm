@@ -9,7 +9,7 @@ import { Posts, headlines } from './posts';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { mainTabs } from './tabs';
 import { cachedAvatar } from './avatars';
-import { GITBUG_QUERY, Verdicts, parseGitBug, triaged } from './prs';
+import { GITBUG_QUERY, PR_DETAIL_QUERY, Verdicts, parseDetail, parseGitBug, triaged } from './prs';
 import { UPDATE_SYSTEM, Updates, updatePrompt } from './updates';
 import { watcher } from './watch';
 import { Journal, announcedPost, lastAnnounced } from './announced';
@@ -255,6 +255,7 @@ describe('handle', () => {
       screen: async (pane, lines) => (read.push([pane, lines]), 'line one   \n$ cargo test\nok\n\n\n'),
       avatar: async () => undefined,
       prs: async () => [],
+      prDetail: async () => undefined,
       verdicts: new Verdicts(),
       checkouts: async () => [],
     };
@@ -378,6 +379,21 @@ describe('handle', () => {
       for (const body of [{ url: pr(2).url, verdict: 'meh' }, { url: 'https://github.com/evil/x/pull/1', verdict: 'land' }, {}])
         expect((await verdict(deps, body)).status).toBe(400);
       expect((await verdict(deps, { url: pr(2).url, verdict: 'land' }, { auth: undefined })).status).toBe(401);
+    });
+
+    test('one pull request opens in full, but only one from the list', async () => {
+      const { deps } = withPrs();
+      const asked: string[] = [];
+      deps.prDetail = async (p) => (asked.push(p.url), { base: 'main', labels: [], author: 'me', body: 'b', events: [] });
+      deps.verdicts.set(pr(2).url, 'land', 5);
+      const open = (url: string, extra = {}) => handle({ method: 'GET', path: '/v1/prs/detail', query: { url }, auth, ...extra }, deps);
+      const reply = await open(pr(2).url);
+      expect(reply.status).toBe(200);
+      expect((reply.body as any).pr).toMatchObject({ number: 2, verdict: 'land' });
+      expect((reply.body as any).body).toBe('b');
+      expect((await open('https://github.com/evil/x/pull/1')).status).toBe(404);
+      expect((await open(pr(2).url, { auth: undefined })).status).toBe(401);
+      expect(asked).toEqual([pr(2).url]);
     });
   });
 
@@ -739,6 +755,7 @@ describe('local page listener', () => {
         screen: async () => 'secret screen',
         avatar: async () => undefined,
         prs: async () => [],
+        prDetail: async () => undefined,
         verdicts: new Verdicts(),
         checkouts: async () => [],
       },
@@ -934,7 +951,7 @@ describe('cachedAvatar', () => {
 
 describe('pull request triage', () => {
   const bug = (n: number, extra: Record<string, unknown> = {}, live: Record<string, unknown> | null = {}) => ({
-    title: `t${n}`, status: 'OPEN', originUrl: `https://github.com/acme/widget/pull/${n}`, headRef: `refs/heads/b${n}`,
+    id: `bug${n}`, title: `t${n}`, status: 'OPEN', originUrl: `https://github.com/acme/widget/pull/${n}`, headRef: `refs/heads/b${n}`,
     lastEdit: `2026-11-0${n}T00:00:00Z`, author: { login: 'someone' }, ...extra,
     live: live && { reviewRequests: [], reviewDecision: null, checks: 'SUCCESS', isDraft: false, updatedAt: `2026-12-0${n}T00:00:00Z`, ...live },
   });
@@ -948,11 +965,11 @@ describe('pull request triage', () => {
       bug(4, { author: { login: 'me' }, headRef: 'b4' }, null),
     ));
     expect(prs).toEqual([
-      { repo: 'acme/widget', number: 1, title: 't1', url: 'https://github.com/acme/widget/pull/1', draft: true, checks: 'fail', review: '',
+      { id: 'bug1', repo: 'acme/widget', number: 1, title: 't1', url: 'https://github.com/acme/widget/pull/1', draft: true, checks: 'fail', review: '',
         updated: Date.parse('2026-12-01T00:00:00Z'), branch: 'b1', mine: true },
-      { repo: 'acme/widget', number: 2, title: 't2', url: 'https://github.com/acme/widget/pull/2', draft: false, checks: 'pass', review: '',
+      { id: 'bug2', repo: 'acme/widget', number: 2, title: 't2', url: 'https://github.com/acme/widget/pull/2', draft: false, checks: 'pass', review: '',
         updated: Date.parse('2026-12-02T00:00:00Z'), branch: 'b2', mine: false },
-      { repo: 'acme/widget', number: 4, title: 't4', url: 'https://github.com/acme/widget/pull/4', draft: false, checks: 'none', review: '',
+      { id: 'bug4', repo: 'acme/widget', number: 4, title: 't4', url: 'https://github.com/acme/widget/pull/4', draft: false, checks: 'none', review: '',
         updated: Date.parse('2026-11-04T00:00:00Z'), branch: 'b4', mine: true },
     ]);
   });
@@ -967,6 +984,34 @@ describe('pull request triage', () => {
   test('one query asks every repository for open and draft pull requests', () => {
     expect(GITBUG_QUERY).toContain('kind:pr status:open status:draft');
     expect(GITBUG_QUERY).toContain('githubViewer');
+  });
+
+  test('one pull request in full: its description, then what was said, oldest first', () => {
+    const who = (login: string) => ({ login, displayName: login.toUpperCase() });
+    const detail = parseDetail({ data: { repository: { bug: {
+      baseRef: 'refs/heads/main', labels: [{ name: 'bug' }], author: who('me'),
+      timeline: { nodes: [
+        { __typename: 'BugCreateTimelineItem', message: '## What\nfix it', createdAt: '2026-12-01T00:00:00Z', author: who('me') },
+        { __typename: 'BugLabelChangeTimelineItem' },
+        { __typename: 'BugAddReviewCommentTimelineItem', body: 'off by one', path: 'src/a.rs', startLine: 7, date: '2026-12-03T00:00:00Z', author: who('rev') },
+        // GitHub files every batch of line comments under an empty review: nothing to read.
+        { __typename: 'BugAddReviewTimelineItem', state: 'COMMENTED', body: '', date: '2026-12-03T00:00:00Z', author: who('rev') },
+        { __typename: 'BugAddReviewTimelineItem', state: 'APPROVED', body: '', date: '2026-12-04T00:00:00Z', author: who('rev') },
+        { __typename: 'BugAddCommentTimelineItem', message: 'ping', createdAt: '2026-12-02T00:00:00Z', author: { login: '', displayName: 'Bot' } },
+      ] },
+    } } } });
+    expect(detail).toEqual({
+      base: 'main', labels: ['bug'], author: 'me', body: '## What\nfix it',
+      events: [
+        { kind: 'comment', who: 'Bot', at: Date.parse('2026-12-02T00:00:00Z'), text: 'ping' },
+        { kind: 'note', who: 'rev', at: Date.parse('2026-12-03T00:00:00Z'), text: 'off by one', path: 'src/a.rs', line: 7 },
+        { kind: 'review', who: 'rev', at: Date.parse('2026-12-04T00:00:00Z'), text: '', state: 'APPROVED' },
+      ],
+    });
+    expect(parseDetail({ data: { repository: { bug: null } } })).toBeUndefined();
+    // The repository and id travel as variables, never spliced into the query text.
+    expect(PR_DETAIL_QUERY).toContain('$repo: String');
+    expect(PR_DETAIL_QUERY).toContain('bug(prefix: $id)');
   });
 
   test('to triage first, then the ones to land, then the boring; newest first within each', () => {

@@ -151,4 +151,52 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Screen.asText("\u{26A0}\u{FE0F} \u{26A0}\(vs15)"), "\u{26A0}\u{FE0F} \u{26A0}\(vs15)")
         XCTAssertEqual(Screen.asText("# 1 * 😀 ✻ ⎿ plain"), "# 1 * 😀 ✻ ⎿ plain")
     }
+
+    func testAPullRequestInFullDecodes() throws {
+        let detail = try JSONDecoder().decode(PrDetail.self, from: Data("""
+        {"pr":{"repo":"acme/w","number":7,"title":"t","url":"u","draft":false,"checks":"pass","review":"","updated":5,"branch":"b","mine":false},
+         "base":"main","labels":["bug"],"author":"ann","body":"## What",
+         "events":[{"kind":"note","who":"rev","at":1000,"text":"off by one","path":"src/a.rs","line":7},
+                   {"kind":"review","who":"rev","at":2000,"text":"","state":"APPROVED"}]}
+        """.utf8))
+        XCTAssertEqual(detail.pr.number, 7)
+        XCTAssertEqual(detail.events.map(\.kind), [.note, .review])
+        XCTAssertEqual(detail.events[0].place, "src/a.rs:7")
+        XCTAssertEqual(detail.events[1].verdict, "approved")
+        XCTAssertNil(detail.events[0].verdict)
+    }
+
+    func testAPullRequestDescriptionSplitsIntoBlocks() {
+        let text = """
+        <!-- the template's hint,
+        over two lines -->
+        ## What
+
+        Fixes the **thing**.
+        Second line.
+
+        - [x] done
+          - nested
+        * [ ] not yet
+        > quoted
+        ```rust
+        let x = 1;
+
+        ```
+        | a | b |
+        | - | - |
+        """
+        XCTAssertEqual(Markdown.blocks(text), [
+            .heading(2, "What"),
+            .text("Fixes the **thing**.\nSecond line."),
+            .bullet("done", depth: 0, ticked: true),
+            .bullet("nested", depth: 1, ticked: nil),
+            .bullet("not yet", depth: 0, ticked: false),
+            .quote("quoted"),
+            .code("let x = 1;\n"),
+            .code("| a | b |\n| - | - |"),
+        ])
+        XCTAssertEqual(Markdown.blocks("```\nnever closed"), [.code("never closed")])
+        XCTAssertEqual(Markdown.blocks(""), [])
+    }
 }

@@ -155,7 +155,6 @@ struct FeedView: View {
 /// Pull requests to triage: swipe right to want one landed, left to call it boring.
 struct PrsView: View {
     @Environment(Feed.self) private var feed
-    @Environment(\.openURL) private var openURL
     @State private var showBoring = false
 
     var body: some View {
@@ -185,17 +184,12 @@ struct PrsView: View {
         .task { await feed.refreshPrs() }
         .navigationTitle("Pull requests")
         .navigationDestination(for: Int.self) { ThreadView(pane: $0) }
+        .navigationDestination(for: Pr.self) { PrView(url: $0.url) }
     }
 
     private func rows(_ prs: [Pr]) -> some View {
         ForEach(prs) { pr in
-            Group {
-                if let pane = pr.pane {
-                    NavigationLink(value: pane) { PrRow(pr: pr) }
-                } else {
-                    Button { if let url = URL(string: pr.url) { openURL(url) } } label: { PrRow(pr: pr) }.tint(.primary)
-                }
-            }
+            NavigationLink(value: pr) { PrRow(pr: pr) }
             .swipeActions(edge: .leading) {
                 Button { Task { await feed.judge(pr, pr.verdict == .land ? nil : .land) } } label: {
                     Label(pr.verdict == .land ? "Untriage" : "Land it", systemImage: "flag.fill")
@@ -212,17 +206,22 @@ struct PrsView: View {
     }
 }
 
-struct PrRow: View {
-    let pr: Pr
-
-    private var checks: (String, Color, String) {
-        switch pr.checks {
+extension Pr {
+    /// Symbol, colour and spoken label for the CI state.
+    var checksLook: (String, Color, String) {
+        switch checks {
         case "pass": ("checkmark.circle.fill", .green, "CI green")
         case "fail": ("xmark.circle.fill", .red, "CI red")
         case "pending": ("clock.fill", .orange, "CI running")
         default: ("circle.dashed", .secondary, "No CI")
         }
     }
+}
+
+struct PrRow: View {
+    let pr: Pr
+
+    private var checks: (String, Color, String) { pr.checksLook }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -599,5 +598,167 @@ struct Bubble: View {
             Text(Post.age(of: post.date)).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: post.isMine ? .trailing : .leading)
+    }
+}
+
+/// One pull request read in the app, from the Mac's git-bug store: description, then the
+/// conversation oldest first, as on GitHub. GitHub itself is one tap away in the toolbar.
+struct PrView: View {
+    @Environment(Feed.self) private var feed
+    let url: String
+    @State private var detail: PrDetail?
+    @State private var loaded = false
+
+    var body: some View {
+        // The list's copy carries the verdict just given; the detail's is as it was fetched.
+        let pr = feed.prs.first { $0.url == url } ?? detail?.pr
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let pr { header(pr) }
+                if let detail {
+                    if detail.body.isEmpty {
+                        Text("No description.").foregroundStyle(.secondary)
+                    } else {
+                        MarkdownText(detail.body)
+                    }
+                    if !detail.events.isEmpty {
+                        Divider()
+                        ForEach(detail.events) { EventCard(event: $0) }
+                    }
+                } else if loaded {
+                    ContentUnavailableView("Not to hand", systemImage: "tray",
+                                           description: Text("The Mac's git-bug store could not give this pull request."))
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            }
+            .padding()
+        }
+        .safeAreaInset(edge: .top) { ProblemBar() }
+        .refreshable { await load() }
+        .task { await load() }
+        .navigationTitle(pr?.label ?? "Pull request")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let pr {
+                Menu {
+                    Button { Task { await feed.judge(pr, pr.verdict == .land ? nil : .land) } } label: {
+                        Label(pr.verdict == .land ? "Untriage" : "Land it", systemImage: "flag.fill")
+                    }
+                    Button { Task { await feed.judge(pr, pr.verdict == .boring ? nil : .boring) } } label: {
+                        Label(pr.verdict == .boring ? "Untriage" : "Boring", systemImage: "moon.zzz.fill")
+                    }
+                } label: { Image(systemName: "flag") }
+                    .accessibilityLabel("Triage")
+            }
+            if let link = URL(string: url) {
+                Link(destination: link) { Image(systemName: "safari") }.accessibilityLabel("Open on GitHub")
+            }
+        }
+    }
+
+    private func load() async {
+        detail = await feed.prDetail(url) ?? detail
+        loaded = true
+    }
+
+    @ViewBuilder private func header(_ pr: Pr) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(pr.title).font(.title2.bold())
+            HStack(spacing: 8) {
+                let checks = pr.checksLook
+                Label(checks.2, systemImage: checks.0).foregroundStyle(checks.1)
+                if pr.review == "APPROVED" { Label("Approved", systemImage: "hand.thumbsup.fill").foregroundStyle(.green) }
+                if pr.review == "CHANGES_REQUESTED" { Label("Changes asked", systemImage: "exclamationmark.bubble.fill").foregroundStyle(.orange) }
+                if pr.draft { Text("draft").foregroundStyle(.secondary) }
+                if pr.verdict == .land { Image(systemName: "flag.fill").foregroundStyle(.green).accessibilityLabel("Want it landed") }
+                if pr.verdict == .boring { Image(systemName: "moon.zzz.fill").foregroundStyle(.secondary).accessibilityLabel("Boring") }
+            }
+            .font(.subheadline)
+            Group {
+                Text("\(detail?.author ?? (pr.mine ? "you" : "")) · \(pr.branch) → \(detail?.base ?? "…") · \(Post.age(of: Date(timeIntervalSince1970: pr.updated / 1000)))")
+                if let labels = detail?.labels, !labels.isEmpty { Text(labels.joined(separator: " · ")) }
+            }
+            .font(.subheadline.monospaced()).foregroundStyle(.secondary)
+            if !pr.mine {
+                Text("Asks for your review").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.blue.opacity(0.2), in: Capsule())
+            }
+            if let pane = pr.pane {
+                NavigationLink(value: pane) { Label("Open its tab", systemImage: "terminal") }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
+private struct EventCard: View {
+    let event: PrDetail.Event
+
+    private var badge: (String, Color)? {
+        switch event.state {
+        case "APPROVED": ("hand.thumbsup.fill", .green)
+        case "CHANGES_REQUESTED": ("exclamationmark.bubble.fill", .orange)
+        default: event.kind == .note ? ("text.line.first.and.arrowtriangle.forward", .secondary) : nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if let badge { Image(systemName: badge.0).foregroundStyle(badge.1) }
+                Text(event.who).font(.subheadline.bold())
+                if let verdict = event.verdict { Text(verdict).font(.subheadline).foregroundStyle(.secondary) }
+                Spacer()
+                Text(Post.age(of: event.date)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let place = event.place { Text(place).font(.caption.monospaced()).foregroundStyle(.secondary) }
+            if !event.text.isEmpty { MarkdownText(event.text) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// GitHub Markdown, block by block; inline marks drawn by Foundation's own parser.
+struct MarkdownText: View {
+    let blocks: [Markdown.Block]
+    init(_ text: String) { blocks = Markdown.blocks(text) }
+
+    private func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case let .heading(level, text):
+                    Text(inline(text)).font(level <= 2 ? .title3.bold() : .headline)
+                case let .text(text):
+                    Text(inline(text))
+                case let .bullet(text, depth, ticked):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let ticked {
+                            Image(systemName: ticked ? "checkmark.square.fill" : "square").foregroundStyle(ticked ? .green : .secondary)
+                        } else {
+                            Text("•")
+                        }
+                        Text(inline(text))
+                    }
+                    .padding(.leading, CGFloat(depth) * 16)
+                case let .quote(text):
+                    Text(inline(text)).foregroundStyle(.secondary).padding(.leading, 10)
+                        .overlay(alignment: .leading) { Rectangle().fill(.secondary).frame(width: 3) }
+                case let .code(text):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(text).font(.footnote.monospaced()).padding(10)
+                    }
+                    .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+        .textSelection(.enabled)
     }
 }

@@ -14,7 +14,7 @@ import { type Context, contextOf } from './context';
 import { handleLocal, pageUrl, parentPid } from './local';
 import { pairingLink } from './pairing';
 import { type Post, Posts } from './posts';
-import { type Checkout, GITBUG_QUERY, type Pr, Verdicts, parseGitBug } from './prs';
+import { type Checkout, GITBUG_QUERY, PR_DETAIL_QUERY, type Pr, Verdicts, parseDetail, parseGitBug } from './prs';
 import { handle } from './routes';
 import { SYSTEM, parseVerdict, summaryPrompt } from './summarise';
 import { type Tab, mainTabs } from './tabs';
@@ -187,18 +187,21 @@ function minuteCache<T>(get: () => Promise<T>): () => Promise<T> {
   };
 }
 
-const prs = minuteCache(async (): Promise<Pr[]> => {
-  // The git-bug server answers from its own store; a failure here never reaches GitHub.
+/** Asks the git-bug server, which answers from its own store; a failure here never reaches GitHub. */
+async function gitBug(query: string, variables?: Record<string, string>) {
   const reply = await fetch(GITBUG, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: GITBUG_QUERY }), signal: AbortSignal.timeout(30_000),
+    body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000),
   }).catch((error) => {
     throw new Error(`git-bug server not answering at ${GITBUG} (${error?.message ?? error}); is launchd's com.gilescope.git-bug-webui running?`);
   });
   const answer = await reply.json();
   if (answer?.errors?.length) throw new Error(`git-bug server at ${GITBUG}: ${answer.errors[0].message}`);
-  return parseGitBug(answer);
-});
+  return answer;
+}
+
+const prs = minuteCache(async (): Promise<Pr[]> => parseGitBug(await gitBug(GITBUG_QUERY)));
+const prDetail = async (pr: Pr) => parseDetail(await gitBug(PR_DETAIL_QUERY, { repo: pr.repo, id: pr.id }));
 
 /** Each main tab's repo (origin's owner/name) and branch, to find the tab a pull request is worked on in. */
 const checkouts = minuteCache(async (): Promise<Checkout[]> => {
@@ -228,7 +231,7 @@ async function serve() {
 
   const api = {
     token, tabs, posts, send, now: Date.now,
-    avatar, prs, verdicts, checkouts,
+    avatar, prs, prDetail, verdicts, checkouts,
     screen: (pane: number, lines: number) => run(wez('get-text', '--pane-id', String(pane), '--start-line', String(-lines))),
     watched: (pane: number) => watched.has(pane),
     watch: (pane: number, on: boolean) => {

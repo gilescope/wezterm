@@ -122,6 +122,21 @@ final class Feed {
         }
     }
 
+    /// One pull request in full; nil, with the problem said, when the Mac cannot be reached.
+    func prDetail(_ url: String) async -> PrDetail? {
+        guard let client else { return nil }
+        do {
+            let detail = try await client.prDetail(url)
+            problem = nil
+            return detail
+        } catch is CancellationError {
+            return nil
+        } catch {
+            problem = (error as? BridgeError)?.errorDescription ?? "Can't reach the Mac."
+            return nil
+        }
+    }
+
     /// The tab's terminal as text; nil, with the problem said, when the Mac cannot be reached.
     func screen(of pane: Int) async -> Screen? {
         guard let client else { return nil }

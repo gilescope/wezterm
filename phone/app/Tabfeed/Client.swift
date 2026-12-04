@@ -76,6 +76,8 @@ final class Client: NSObject, URLSessionDelegate, @unchecked Sendable {
 
     func prs() async throws -> [Pr] { (try await call("/v1/prs") as PrList).prs }
 
+    func prDetail(_ url: String) async throws -> PrDetail { try await call("/v1/prs/detail", query: ["url": url]) }
+
     func judge(_ url: String, _ verdict: Pr.Verdict?) async throws {
         let body = try JSONSerialization.data(withJSONObject: ["url": url, "verdict": verdict?.rawValue ?? NSNull()])
         let _: VerdictReply = try await call("/v1/prs/verdict", body: body)

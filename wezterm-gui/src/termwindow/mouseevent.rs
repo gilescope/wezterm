@@ -712,7 +712,14 @@ impl super::TermWindow {
         match event.kind {
             WMEK::Press(MousePress::Left) => match tab_bar_item {
                 TabBarItem::Tab { tab_idx, .. } => {
-                    self.activate_tab(tab_idx as isize).ok();
+                    // The side bar picks a block, opening where it was left; the
+                    // child row picks the exact tab.
+                    let side_bar = self.is_tab_bar_vertical() && item.y >= self.row_bottom();
+                    if side_bar {
+                        self.activate_root(tab_idx).ok();
+                    } else {
+                        self.activate_tab(tab_idx as isize).ok();
+                    }
                     // For reordering tabs
                     self.dragging = Some((item, event));
                 }

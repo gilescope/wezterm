@@ -557,6 +557,32 @@ impl Window {
         self.invalidate();
     }
 
+    /// The tab of `root_idx`'s block (the root and its children) to show when
+    /// the root is picked: the active tab if it is in the block, else the one
+    /// left most recently, else the latest the history names (a restart keeps
+    /// the history but not the leave times), else the root itself.
+    pub fn recent_in_block(&self, root_idx: usize) -> usize {
+        let block = root_idx..self.children_of(root_idx).end.max(root_idx + 1);
+        if block.contains(&self.active_tab_idx) {
+            return self.active_tab_idx;
+        }
+        let left = |idx: &usize| {
+            self.tabs
+                .get(*idx)
+                .and_then(|t| self.left_at.get(&t.tab_id()))
+        };
+        if let Some(idx) = block.clone().filter(|i| left(i).is_some()).max_by_key(left) {
+            return idx;
+        }
+        let (hist, pos) = self.synced_history();
+        hist[..(pos + 1).min(hist.len())]
+            .iter()
+            .rev()
+            .filter_map(|id| self.get_tab_idx_for_id(*id))
+            .find(|idx| block.contains(idx))
+            .unwrap_or(root_idx)
+    }
+
     /// How long ago the tab was switched away from; `None` for one never left.
     pub fn time_away(&self, tab_id: TabId) -> Option<Duration> {
         if self.tabs.get(self.active_tab_idx).map(|t| t.tab_id()) == Some(tab_id) {
@@ -640,6 +666,51 @@ mod test {
 
     fn ids(w: &Window) -> Vec<TabId> {
         w.iter_tabs().map(|t| t.tab_id()).collect()
+    }
+
+    /// Picking a root from the side bar returns to the tab last looked at in
+    /// its block: the root itself, or one of its children.
+    #[test]
+    fn a_root_reopens_on_its_most_recent_tab() {
+        let (mut w, t) = window_with(2);
+        let (c1, c2) = (tab(), tab());
+        for c in [&c1, &c2] {
+            w.push_tab(c);
+            w.attach_tab_to_parent(c.tab_id(), t[0].tab_id());
+        }
+        // [root0, c1, c2, root1]
+        assert_eq!(w.recent_in_block(0), 0, "never left: the root itself");
+        w.remember_and_set_active_tab_idx(2);
+        w.remember_and_set_active_tab_idx(1);
+        w.remember_and_set_active_tab_idx(3);
+        assert_eq!(w.recent_in_block(0), 1, "c1 was left last");
+        assert_eq!(w.recent_in_block(3), 3, "the active block: where we are");
+        w.remember_and_set_active_tab_idx(2);
+        w.remember_and_set_active_tab_idx(3);
+        assert_eq!(w.recent_in_block(0), 2);
+        w.remove_tab_id(c2.tab_id());
+        assert_eq!(w.recent_in_block(0), 1, "a closed child is skipped");
+        w.remember_and_set_active_tab_idx(0);
+        w.remember_and_set_active_tab_idx(2);
+        assert_eq!(
+            w.recent_in_block(0),
+            0,
+            "the root counts as a tab of its block"
+        );
+    }
+
+    /// After a restart only the saved history knows where each block was left.
+    #[test]
+    fn a_root_reopens_from_the_history_after_a_restart() {
+        let (mut w, t) = window_with(2);
+        let c1 = tab();
+        w.push_tab(&c1);
+        w.attach_tab_to_parent(c1.tab_id(), t[0].tab_id());
+        // [root0, c1, root1]; the restored walk went root0 -> c1 -> root1.
+        w.remember_and_set_active_tab_idx(2);
+        w.restore_tab_history(vec![t[0].tab_id(), c1.tab_id(), t[1].tab_id()], 2);
+        w.left_at.clear();
+        assert_eq!(w.recent_in_block(0), 1);
     }
 
     /// Children sit directly after their root, in attach order; a later

@@ -531,6 +531,10 @@ pub struct Config {
     #[dynamic(default = "default_browser_button_label")]
     pub browser_button_label: String,
 
+    /// More tab-styled buttons, after the Browser one; each emits its `event`.
+    #[dynamic(default)]
+    pub tab_bar_buttons: Vec<TabBarButton>,
+
     #[dynamic(default = "default_true")]
     pub show_close_tab_button_in_tabs: bool,
 
@@ -1840,6 +1844,16 @@ pub fn default_write_timeout() -> Duration {
 
 pub fn default_local_echo_threshold_ms() -> Option<u64> {
     Some(100)
+}
+
+/// A tab bar button that emits `event` when clicked. It is lit while the active tab is
+/// titled `lit_when_title`, so a button that opens a tab shows when you are on it.
+#[derive(Debug, Clone, PartialEq, FromDynamic, ToDynamic)]
+pub struct TabBarButton {
+    pub label: String,
+    pub event: String,
+    #[dynamic(default)]
+    pub lit_when_title: Option<String>,
 }
 
 fn default_browser_button_label() -> String {

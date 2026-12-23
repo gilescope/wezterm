@@ -730,6 +730,17 @@ impl super::TermWindow {
                         self.perform_key_assignment(&pane, &event).ok();
                     }
                 }
+                TabBarItem::Button { index, .. } => {
+                    let event = self
+                        .config
+                        .tab_bar_buttons
+                        .get(index)
+                        .map(|b| b.event.clone());
+                    if let (Some(pane), Some(event)) = (self.get_active_pane_or_overlay(), event) {
+                        let event = KeyAssignment::EmitEvent(event);
+                        self.perform_key_assignment(&pane, &event).ok();
+                    }
+                }
                 TabBarItem::History { back, enabled } => {
                     if enabled {
                         self.activate_tab_history(if back { -1 } else { 1 }).ok();
@@ -799,6 +810,7 @@ impl super::TermWindow {
                 | TabBarItem::RightStatus
                 | TabBarItem::TabSearch
                 | TabBarItem::Browser { .. }
+                | TabBarItem::Button { .. }
                 | TabBarItem::History { .. }
                 | TabBarItem::WindowButton(_) => {}
             },
@@ -816,6 +828,7 @@ impl super::TermWindow {
                 | TabBarItem::RightStatus
                 | TabBarItem::TabSearch
                 | TabBarItem::Browser { .. }
+                | TabBarItem::Button { .. }
                 | TabBarItem::History { .. }
                 | TabBarItem::WindowButton(_) => {}
             },
@@ -837,6 +850,7 @@ impl super::TermWindow {
                 | TabBarItem::Tab { .. }
                 | TabBarItem::TabSearch
                 | TabBarItem::Browser { .. }
+                | TabBarItem::Button { .. }
                 | TabBarItem::History { .. }
                 | TabBarItem::NewTabButton { .. } => {}
             },

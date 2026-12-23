@@ -36,6 +36,20 @@ pub fn browser_button_text(label: &str) -> String {
 }
 
 /// The Browser button is lit while the active tab is the browser's tab.
+/// `(index, lit, text)` for each configured tab bar button.
+fn config_buttons<'a>(
+    buttons: &'a [config::TabBarButton],
+    tab_info: &'a [TabInformation],
+) -> impl Iterator<Item = (usize, bool, String)> + 'a {
+    buttons.iter().enumerate().map(move |(index, button)| {
+        let lit = button
+            .lit_when_title
+            .as_deref()
+            .is_some_and(|title| tab_info.iter().any(|t| t.is_active && t.tab_title == title));
+        (index, lit, browser_button_text(&button.label))
+    })
+}
+
 fn browser_selected(tab_info: &[TabInformation]) -> bool {
     tab_info
         .iter()
@@ -57,6 +71,11 @@ pub enum TabBarItem {
     /// Emits `browser-toggle`; `selected` while the active tab is titled
     /// [`BROWSER_TAB_TITLE`].
     Browser {
+        selected: bool,
+    },
+    /// The `index`th of `config.tab_bar_buttons`; it emits that button's event.
+    Button {
+        index: usize,
         selected: bool,
     },
     /// Browser-style back/forward through the tabs the window has shown;
@@ -898,6 +917,19 @@ impl TabBarState {
             x += width;
         }
 
+        for (index, selected, text) in config_buttons(&config.tab_bar_buttons, tab_info) {
+            let button = parse_status_text(&text, black_cell.attrs().clone());
+            let width = button.len();
+            line.append_line(button.clone(), SEQ_ZERO);
+            items.push(TabEntry {
+                item: TabBarItem::Button { index, selected },
+                title: button,
+                x,
+                width,
+            });
+            x += width;
+        }
+
         // Search box: the fancy bar floats it right; the retro bar has no
         // float, so it sits after the `+` there.
         if config.show_tab_search_in_tab_bar {
@@ -1289,6 +1321,28 @@ mod tests {
         std::assert_eq!(config::Config::default().browser_button_label, "Browser");
         std::assert_eq!(browser_button_text("Browser"), " Browser ");
         std::assert_eq!(browser_button_text("+"), " + ");
+    }
+
+    #[test]
+    fn config_buttons_follow_the_browser_button_and_light_on_their_tab() {
+        let button = |label: &str, lit: Option<&str>| config::TabBarButton {
+            label: label.into(),
+            event: format!("{label}-toggle"),
+            lit_when_title: lit.map(Into::into),
+        };
+        let buttons = [button("Chatter", Some("Chatter")), button("Notes", None)];
+        let (mut tab_info, _) = tabs(2);
+        let shown = |t: &[TabInformation]| config_buttons(&buttons, t).collect::<Vec<_>>();
+        std::assert_eq!(
+            shown(&tab_info),
+            vec![
+                (0, false, " Chatter ".to_string()),
+                (1, false, " Notes ".to_string())
+            ]
+        );
+        tab_info[0].tab_title = "Chatter".into();
+        std::assert_eq!(shown(&tab_info)[0], (0, true, " Chatter ".to_string()));
+        std::assert!(!shown(&tab_info)[1].1, "no title, never lit");
     }
 
     #[test]

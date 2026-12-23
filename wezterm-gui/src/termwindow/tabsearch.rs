@@ -41,6 +41,8 @@ pub struct TabChoice {
     /// `Some(i)`: this row is the tab's i-th search item (a page in the browser
     /// window the tab stands for), not the tab itself. `tab_idx` is still the tab.
     pub item: Option<usize>,
+    /// The Claude Code session running in the tab, matched by id (or its start) only.
+    pub session: Option<String>,
 }
 
 impl TabChoice {
@@ -67,11 +69,71 @@ pub fn compute_matches(query: &str, choices: &[TabChoice]) -> Vec<usize> {
     let mut scored: Vec<(u32, usize)> = choices
         .iter()
         .enumerate()
-        .filter_map(|(idx, c)| matcher_score(&pattern, &c.haystack()).map(|s| (s, idx)))
+        .filter_map(|(idx, c)| {
+            let by_session = c
+                .session
+                .as_deref()
+                .map_or(false, |s| session_hit(s, query));
+            let score = if by_session { Some(u32::MAX) } else { None };
+            score
+                .or_else(|| matcher_score(&pattern, &c.haystack()))
+                .map(|s| (s, idx))
+        })
         .collect();
     // Stable on index so equal scores keep bar order.
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, idx)| idx).collect()
+}
+
+/// Shorter queries are in every uuid somewhere; a session is matched from 6 characters.
+const MIN_SESSION_QUERY: usize = 6;
+
+/// `query` is the session id or its start, in any case. Kept out of the fuzzy
+/// haystack: a uuid's 32 hex digits would fuzzy-match almost any short query.
+fn session_hit(session: &str, query: &str) -> bool {
+    let query = query.trim();
+    query.len() >= MIN_SESSION_QUERY
+        && session.len() >= query.len()
+        && session.as_bytes()[..query.len()].eq_ignore_ascii_case(query.as_bytes())
+}
+
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// The session id Claude Code recorded for process `pid`: `<home>/sessions/<pid>.json`
+/// under any Claude home (`~/.claude`, `~/.claude-<profile>`). The file must name the
+/// same pid: a stale one left by an earlier process that had the pid does not count.
+fn claude_session(pid: u32, homes: &[std::path::PathBuf]) -> Option<String> {
+    homes.iter().find_map(|home| {
+        let text = std::fs::read_to_string(home.join(format!("sessions/{pid}.json"))).ok()?;
+        let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let id = doc.get("sessionId")?.as_str()?;
+        (doc.get("pid")?.as_u64()? == u64::from(pid) && is_uuid(id)).then(|| id.to_string())
+    })
+}
+
+/// Every Claude home: `$CLAUDE_CONFIG_DIR`, then `~/.claude*` directories with sessions.
+fn claude_homes() -> Vec<std::path::PathBuf> {
+    let mut homes: Vec<_> = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(Into::into)
+        .into_iter()
+        .collect();
+    if let Some(entries) = dirs_next::home_dir().and_then(|h| std::fs::read_dir(h).ok()) {
+        let mut found: Vec<_> = entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".claude"))
+            .map(|e| e.path())
+            .filter(|p| p.join("sessions").is_dir())
+            .collect();
+        found.sort();
+        homes.extend(found);
+    }
+    homes
 }
 
 /// Last path component, or the whole path for `/`.
@@ -128,11 +190,16 @@ impl TabSearch {
                 .map(|e| e.title.as_str().trim().to_string())
                 .filter(|s| !s.is_empty())
         };
+        let homes = claude_homes();
         window
             .iter_tabs()
             .enumerate()
             .flat_map(|(tab_idx, tab)| {
                 let pane = tab.get_active_pane();
+                let session = pane
+                    .as_ref()
+                    .and_then(|p| p.get_foreground_process_info(CachePolicy::AllowStale))
+                    .and_then(|info| claude_session(info.pid, &homes));
                 let pane_title = pane.as_ref().map(|p| p.get_title()).unwrap_or_default();
                 let cwd = pane
                     .as_ref()
@@ -164,6 +231,7 @@ impl TabSearch {
                         },
                         detail: page.url,
                         item: Some(i),
+                        session: None,
                     });
                 std::iter::once(TabChoice {
                     tab_idx,
@@ -171,6 +239,7 @@ impl TabSearch {
                     label,
                     detail: format!("{cwd} {proc}").trim().to_string(),
                     item: None,
+                    session,
                 })
                 .chain(pages)
             })
@@ -561,6 +630,7 @@ mod test {
             label: label.into(),
             detail: detail.into(),
             item: None,
+            session: None,
         }
     }
 
@@ -610,6 +680,7 @@ mod test {
             label: title.into(),
             detail: url.into(),
             item: Some(item),
+            session: None,
         }
     }
 
@@ -652,5 +723,57 @@ mod test {
         assert_eq!(basename("/usr/bin/tig"), "tig");
         assert_eq!(basename("/a/b/"), "b");
         assert_eq!(basename("tig"), "tig");
+    }
+
+    const SID: &str = "43395d7c-8f79-43d5-bbee-a1bfa9fb794e";
+
+    fn with_session() -> Vec<TabChoice> {
+        let mut c = choices();
+        c[1].session = Some(SID.into());
+        c
+    }
+
+    #[test]
+    fn a_session_id_or_its_start_finds_the_tab() {
+        let c = with_session();
+        assert_eq!(compute_matches(SID, &c), vec![1]);
+        assert_eq!(compute_matches("43395d7c", &c), vec![1]);
+        assert_eq!(compute_matches("43395D7C-8f79", &c), vec![1]);
+    }
+
+    #[test]
+    fn a_short_query_never_matches_by_session() {
+        // Any few hex digits are somewhere in a uuid: only 6 or more count.
+        assert!(compute_matches("8f79", &with_session()).is_empty());
+    }
+
+    fn write_session(dir: &std::path::Path, pid: u32, body: &str) {
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join(format!("{pid}.json")), body).unwrap();
+    }
+
+    #[test]
+    fn the_session_comes_from_any_claude_home() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        write_session(
+            b.path(),
+            42,
+            &format!(r#"{{"pid":42,"sessionId":"{SID}"}}"#),
+        );
+        let homes = [a.path().to_path_buf(), b.path().to_path_buf()];
+        assert_eq!(claude_session(42, &homes).as_deref(), Some(SID));
+        assert_eq!(claude_session(43, &homes), None);
+    }
+
+    #[test]
+    fn a_session_file_for_another_pid_or_a_bad_id_is_ignored() {
+        let a = tempfile::tempdir().unwrap();
+        write_session(a.path(), 7, &format!(r#"{{"pid":8,"sessionId":"{SID}"}}"#));
+        write_session(a.path(), 9, r#"{"pid":9,"sessionId":"$(rm -rf ~)"}"#);
+        let homes = [a.path().to_path_buf()];
+        assert_eq!(claude_session(7, &homes), None);
+        assert_eq!(claude_session(9, &homes), None);
     }
 }

@@ -712,7 +712,14 @@ impl super::TermWindow {
         match event.kind {
             WMEK::Press(MousePress::Left) => match tab_bar_item {
                 TabBarItem::Tab { tab_idx, .. } => {
-                    self.activate_tab(tab_idx as isize).ok();
+                    // The side bar picks a block, opening where it was left; the
+                    // child row picks the exact tab.
+                    let side_bar = self.is_tab_bar_vertical() && item.y >= self.row_bottom();
+                    if side_bar {
+                        self.activate_root(tab_idx).ok();
+                    } else {
+                        self.activate_tab(tab_idx as isize).ok();
+                    }
                     // For reordering tabs
                     self.dragging = Some((item, event));
                 }
@@ -720,6 +727,17 @@ impl super::TermWindow {
                 TabBarItem::Browser { .. } => {
                     if let Some(pane) = self.get_active_pane_or_overlay() {
                         let event = KeyAssignment::EmitEvent("browser-toggle".to_string());
+                        self.perform_key_assignment(&pane, &event).ok();
+                    }
+                }
+                TabBarItem::Button { index, .. } => {
+                    let event = self
+                        .config
+                        .tab_bar_buttons
+                        .get(index)
+                        .map(|b| b.event.clone());
+                    if let (Some(pane), Some(event)) = (self.get_active_pane_or_overlay(), event) {
+                        let event = KeyAssignment::EmitEvent(event);
                         self.perform_key_assignment(&pane, &event).ok();
                     }
                 }
@@ -792,6 +810,7 @@ impl super::TermWindow {
                 | TabBarItem::RightStatus
                 | TabBarItem::TabSearch
                 | TabBarItem::Browser { .. }
+                | TabBarItem::Button { .. }
                 | TabBarItem::History { .. }
                 | TabBarItem::WindowButton(_) => {}
             },
@@ -809,6 +828,7 @@ impl super::TermWindow {
                 | TabBarItem::RightStatus
                 | TabBarItem::TabSearch
                 | TabBarItem::Browser { .. }
+                | TabBarItem::Button { .. }
                 | TabBarItem::History { .. }
                 | TabBarItem::WindowButton(_) => {}
             },
@@ -830,6 +850,7 @@ impl super::TermWindow {
                 | TabBarItem::Tab { .. }
                 | TabBarItem::TabSearch
                 | TabBarItem::Browser { .. }
+                | TabBarItem::Button { .. }
                 | TabBarItem::History { .. }
                 | TabBarItem::NewTabButton { .. } => {}
             },

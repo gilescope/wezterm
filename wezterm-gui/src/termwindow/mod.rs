@@ -2627,6 +2627,17 @@ impl TermWindow {
         let r = roots.iter().position(|&i| i == active_root).unwrap_or(0);
         let target = roots[r.saturating_add_signed(delta).min(roots.len() - 1)];
         drop(window);
+        self.activate_root(target)
+    }
+
+    /// Show the root at `root_idx`'s block on the tab last looked at there.
+    fn activate_root(&mut self, root_idx: usize) -> anyhow::Result<()> {
+        let mux = Mux::get();
+        let window = mux
+            .get_window(self.mux_window_id)
+            .ok_or_else(|| anyhow!("no such window"))?;
+        let target = window.recent_in_block(root_idx);
+        drop(window);
         self.activate_tab(target as isize)
     }
 
